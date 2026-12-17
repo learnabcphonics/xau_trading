@@ -41,6 +41,14 @@ class AccountRiskSnapshot:
     consecutive_losses: int = 0
     note: Optional[str] = None
     peak_equity: float = 0.0
+    day_start_equity: float = 0.0
+
+    @property
+    def base_capital(self) -> float:
+        """Vốn nền thống nhất: equity hiện tại, fallback về balance."""
+        equity = float(self.equity)
+        balance = float(self.balance)
+        return equity if equity > 0 else (balance if balance > 0 else 0.0)
 
     @property
     def effective_daily_pnl(self) -> float:

@@ -38,7 +38,6 @@ class AppSettings:
     # Prop & XAUUSD risk rules
     symbol: str = "XAUUSD"
     price_digits: Optional[int] = None
-    nominal_balance: float = 100_000.0
     max_drawdown_pct: float = 10.0
     soft_daily_loss_pct: float = 2.0
     base_risk_pct: float = 0.5
@@ -59,7 +58,6 @@ class AppSettings:
             mt5_path=_get_optional_str("MT5_PATH"),
             symbol=os.getenv("SYMBOL", "XAUUSD").strip(),
             price_digits=_get_optional_int("PRICE_DIGITS"),
-            nominal_balance=float(os.getenv("NOMINAL_BALANCE", "100000")),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "10.0")),
             soft_daily_loss_pct=float(os.getenv("SOFT_DAILY_LOSS_PCT", "2.0")),
             base_risk_pct=float(os.getenv("BASE_RISK_PCT", "0.5")),

@@ -181,7 +181,7 @@ class RiskGuard:
         )
 
         if self.persistence is not None:
-            _, peak_equity = self.persistence.sync_equity(
+            day_start_equity, peak_equity = self.persistence.sync_equity(
                 account_key=self.account_key,
                 magic=magic,
                 equity=float(equity),
@@ -197,6 +197,9 @@ class RiskGuard:
         else:
             consecutive_losses = _count_consecutive_losses(magic_closed_positions)
             peak_equity = float(equity)
+            day_start_equity = (
+                float(balance) if float(balance) > 0 else float(equity)
+            )
 
         daily_realized_pnl = 0.0
         for item in magic_closed_positions:
@@ -230,6 +233,7 @@ class RiskGuard:
             consecutive_losses=consecutive_losses,
             note=note,
             peak_equity=peak_equity,
+            day_start_equity=day_start_equity,
         )
 
     def evaluate_trade(
@@ -357,7 +361,11 @@ class RiskGuard:
             if self.config.include_unrealized_in_daily_loss
             else snapshot.realized_pnl
         )
-        base_capital = float(snapshot.balance) if float(snapshot.balance) > 0 else float(snapshot.equity)
+        base_capital = float(snapshot.day_start_equity)
+        if base_capital <= 0:
+            base_capital = float(snapshot.balance)
+        if base_capital <= 0:
+            base_capital = float(snapshot.equity)
         max_loss_amount = base_capital * (self.config.max_daily_loss_pct / 100.0)
 
         if max_loss_amount > 0 and pnl_to_check <= -max_loss_amount:

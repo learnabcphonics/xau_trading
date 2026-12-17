@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -15,12 +15,45 @@ from connectors.base import (
 )
 from connectors.mt5_connector import MT5Connector
 from risk.guard import RiskGuard
-from risk.models import RiskConfig
+from risk.models import AccountRiskSnapshot, RiskConfig
 from risk.persistence import RiskPersistence
 
 
 def _to_msc(dt_utc: datetime) -> int:
     return int(dt_utc.astimezone(timezone.utc).timestamp() * 1000)
+
+
+def test_snapshot_base_capital_prefers_equity_and_falls_back_to_balance():
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    equity_snapshot = AccountRiskSnapshot(
+        evaluated_at_utc=now,
+        day_start_utc=now,
+        balance=1000.0,
+        equity=800.0,
+        free_margin=800.0,
+        open_positions_count=0,
+        symbol_open_positions_count=0,
+        open_risk_amount=0.0,
+        open_risk_pct=0.0,
+        realized_pnl=0.0,
+        unrealized_pnl=0.0,
+    )
+    fallback_snapshot = AccountRiskSnapshot(
+        evaluated_at_utc=now,
+        day_start_utc=now,
+        balance=700.0,
+        equity=0.0,
+        free_margin=700.0,
+        open_positions_count=0,
+        symbol_open_positions_count=0,
+        open_risk_amount=0.0,
+        open_risk_pct=0.0,
+        realized_pnl=0.0,
+        unrealized_pnl=0.0,
+    )
+
+    assert equity_snapshot.base_capital == pytest.approx(800.0)
+    assert fallback_snapshot.base_capital == pytest.approx(700.0)
 
 
 class FakeMT5ConnectorWithMargin(MT5Connector):
@@ -339,6 +372,113 @@ def test_guard_uses_millisecond_close_time_for_daily_realized_pnl():
     )
 
     assert snapshot.realized_pnl == pytest.approx(-12.5)
+
+
+@pytest.mark.parametrize(
+    ("balance", "equity"),
+    [(500.0, 400.0), (0.0, 500.0)],
+)
+def test_guard_uses_balance_or_equity_as_no_persistence_daily_capital(
+    balance: float,
+    equity: float,
+):
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    guard = RiskGuard(
+        RiskConfig(max_daily_loss_pct=2.0, max_total_open_risk_pct=100.0)
+    )
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(
+            balance=balance,
+            equity=equity,
+            free_margin=equity,
+        ),
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    expected_day_start_equity = balance if balance > 0 else equity
+    assert snapshot.day_start_equity == pytest.approx(expected_day_start_equity)
+    snapshot = replace(snapshot, day_start_equity=0.0, realized_pnl=-11.0)
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="daily_loss_fallback_test",
+    )
+    spec = _make_symbol_with_margin(symbol="XAUUSD.f")
+
+    decision = guard.evaluate_trade(intent, spec, snapshot)
+
+    assert decision.allowed is False
+    assert "lỗ ngày" in decision.reason
+    assert (
+        f"(-11.00 <= -{expected_day_start_equity * 0.02:.2f})"
+        in decision.reason
+    )
+
+
+def test_guard_uses_persisted_day_start_equity_after_restart(tmp_path):
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    database_path = tmp_path / "risk.sqlite3"
+    initial_store = RiskPersistence(database_path)
+    initial_store.sync_equity("demo:123", 12345, 1000.0, 0.0, now)
+    initial_store.close()
+
+    store = RiskPersistence(database_path)
+    guard = RiskGuard(
+        RiskConfig(
+            max_daily_loss_pct=2.0,
+            max_total_open_risk_pct=100.0,
+            min_free_margin_buffer_pct=0.0,
+        ),
+        persistence=store,
+        account_key="demo:123",
+        magic=12345,
+    )
+    closed_position = ClosedPositionSummary(
+        position_id=1,
+        symbol="XAUUSD.f",
+        magic=12345,
+        net_pnl=-18.0,
+        close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
+    )
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(
+            balance=800.0,
+            equity=800.0,
+            free_margin=800.0,
+            closed_positions=[closed_position],
+        ),
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="daily_loss_restart_test",
+    )
+    spec = _make_symbol_with_margin(symbol="XAUUSD.f")
+
+    decision_within_start_equity_limit = guard.evaluate_trade(intent, spec, snapshot)
+    decision_at_start_equity_limit = guard.evaluate_trade(
+        intent,
+        spec,
+        replace(snapshot, realized_pnl=-20.0),
+    )
+    store.close()
+
+    assert snapshot.balance == pytest.approx(800.0)
+    assert snapshot.equity == pytest.approx(800.0)
+    assert snapshot.day_start_equity == pytest.approx(1000.0)
+    assert decision_within_start_equity_limit.allowed is True
+    assert decision_at_start_equity_limit.allowed is False
+    assert "lỗ ngày" in decision_at_start_equity_limit.reason
 
 
 def test_guard_blocks_buy_with_stop_loss_above_entry():
