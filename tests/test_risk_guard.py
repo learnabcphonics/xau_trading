@@ -1,0 +1,468 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Optional
+
+import pytest
+
+from connectors.base import (
+    ClosedPositionSummary,
+    OpenPositionInfo,
+    OrderSide,
+    SymbolInfo,
+    TradeIntent,
+)
+from connectors.mt5_connector import MT5Connector
+from risk.guard import RiskGuard
+from risk.models import RiskConfig
+from risk.persistence import RiskPersistence
+
+
+def _to_msc(dt_utc: datetime) -> int:
+    return int(dt_utc.astimezone(timezone.utc).timestamp() * 1000)
+
+
+class FakeMT5ConnectorWithMargin(MT5Connector):
+    def __init__(
+        self,
+        *,
+        balance: float = 1000.0,
+        equity: float = 1000.0,
+        free_margin: float = 1000.0,
+        open_positions: Optional[list[OpenPositionInfo]] = None,
+        closed_positions: Optional[list[ClosedPositionSummary]] = None,
+    ) -> None:
+        self._balance = balance
+        self._equity = equity
+        self._free_margin = free_margin
+        self._open_positions = list(open_positions or [])
+        self._closed_positions = list(closed_positions or [])
+        self._connected = True
+
+    def get_account_metrics(self) -> tuple[float, float]:
+        return self._balance, self._equity
+
+    def get_free_margin(self) -> float:
+        return self._free_margin
+
+    def get_open_positions(
+        self,
+        symbol: Optional[str] = None,
+        magic: Optional[int] = None,
+    ) -> list[OpenPositionInfo]:
+        items = self._open_positions
+        if symbol is not None:
+            items = [p for p in items if p.symbol == symbol]
+        if magic is not None:
+            items = [p for p in items if p.magic == magic]
+        return list(items)
+
+    def get_closed_positions_by_magic(
+        self,
+        magic: int,
+        from_utc: datetime,
+        to_utc: Optional[datetime] = None,
+        symbol: Optional[str] = None,
+    ) -> list[ClosedPositionSummary]:
+        items = [p for p in self._closed_positions if p.magic == magic]
+        if symbol is not None:
+            items = [p for p in items if p.symbol == symbol]
+        return list(items)
+
+
+@dataclass(frozen=True)
+class SymbolInfoWithMargin(SymbolInfo):
+    margin_initial: float
+
+
+def _make_symbol_with_margin(
+    *,
+    symbol: str = "XAUUSD.f",
+    spread_points: int = 20,
+    tick_value: float = 0.01,
+    margin_initial: float = 200.0,
+) -> SymbolInfoWithMargin:
+    return SymbolInfoWithMargin(
+        symbol=symbol,
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=tick_value,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=spread_points,
+        bid=3679.80,
+        ask=3680.00,
+        margin_initial=margin_initial,
+    )
+
+
+def test_guard_blocks_when_projected_open_risk_exceeds_max_total_open_risk_pct():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    # Equity = 1000.0; lệnh mới risk 1.0% = $10; lệnh đang mở risk $35 (3.5%)
+    # Tổng dự kiến = $45 (4.5%) > max_total_open_risk_pct (4.0%)
+    guard = RiskGuard(
+        RiskConfig(
+            risk_per_trade_pct=1.0,
+            max_open_positions=5,
+            max_positions_per_symbol=5,
+            max_total_open_risk_pct=4.0,
+        )
+    )
+
+    xau_spec = _make_symbol_with_margin(
+        symbol="XAUUSD.f",
+        tick_value=0.1,
+        margin_initial=10.0,
+    )
+    eur_spec = _make_symbol_with_margin(symbol="EURUSD.f", margin_initial=10.0)
+
+    # Vị thế EURUSD đang mở: BUY 0.07 lot, entry 1.0800, sl 1.0750 -> khoảng cách 0.0050
+    # Với tick_size=0.01, tick_value=0.01 (theo test helper): ticks = 0.5 -> 0.5 * 0.01 * 0.07 = 0.00035
+    # Dùng XAUUSD đang mở: BUY 1.75 lot, entry 3680.00, sl 3678.00 -> ticks = 200 -> 200 * 0.01 * 1.75 = $35.0
+    connector = FakeMT5ConnectorWithMargin(
+        balance=1000.0,
+        equity=1000.0,
+        free_margin=950.0,
+        open_positions=[
+            OpenPositionInfo(
+                ticket=1,
+                position_id=1,
+                symbol="XAUUSD.f",
+                side=OrderSide.BUY,
+                volume=1.75,
+                price_open=3680.00,
+                sl=3678.00,
+                tp=3686.00,
+                magic=12345,
+                comment="",
+            )
+        ],
+    )
+
+    snap = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="EURUSD.f",
+        now_utc=now,
+        symbol_info_resolver=lambda sym: xau_spec if sym == "XAUUSD.f" else eur_spec,
+    )
+    assert snap.open_risk_amount == pytest.approx(35.0)
+    assert snap.open_risk_pct == pytest.approx(3.5)
+
+    intent_new = TradeIntent(
+        symbol="EURUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="smc_test",
+    )
+    decision = guard.evaluate_trade(
+        intent=intent_new,
+        symbol_info=eur_spec,
+        snapshot=snap,
+    )
+
+    assert decision.allowed is False
+    assert decision.lot == 0.0
+    assert "tổng rủi ro mở" in decision.reason
+
+
+def test_guard_blocks_when_required_margin_exceeds_usable_free_margin():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    # Equity = 1000.0, risk_per_trade_pct = 2.0% ($20), SL distance = 2.00 ($2/lot) -> lot = 10.0
+    # margin_initial = 120.0 / lot -> required_margin = 1200.0
+    # free_margin = 1000.0, buffer = 20% -> usable_free_margin = 800.0 (< 1200.0)
+    guard = RiskGuard(
+        RiskConfig(
+            risk_per_trade_pct=2.0,
+            max_total_open_risk_pct=10.0,
+            min_free_margin_buffer_pct=20.0,
+        )
+    )
+    spec = _make_symbol_with_margin(symbol="XAUUSD.f", margin_initial=120.0)
+    connector = FakeMT5ConnectorWithMargin(
+        balance=1000.0,
+        equity=1000.0,
+        free_margin=1000.0,
+        open_positions=[],
+    )
+
+    snap = guard.build_snapshot(connector=connector, magic=12345, symbol="XAUUSD.f", now_utc=now)
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="smc_test",
+    )
+    decision = guard.evaluate_trade(
+        intent=intent,
+        symbol_info=spec,
+        snapshot=snap,
+    )
+
+    assert decision.allowed is False
+    assert decision.lot == 0.0
+    assert "free margin" in decision.reason
+
+
+def test_guard_blocks_when_consecutive_loss_limit_is_reached():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    closed_positions = [
+        ClosedPositionSummary(
+            position_id=1,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=5.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 1, 0, tzinfo=timezone.utc)),
+        ),
+        ClosedPositionSummary(
+            position_id=2,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-2.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc)),
+        ),
+        ClosedPositionSummary(
+            position_id=3,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-3.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
+        ),
+    ]
+    guard = RiskGuard(
+        RiskConfig(
+            max_consecutive_losses=2,
+            max_daily_loss_pct=10.0,
+            max_total_open_risk_pct=10.0,
+        )
+    )
+    connector = FakeMT5ConnectorWithMargin(closed_positions=closed_positions)
+    spec = SymbolInfo(
+        symbol="XAUUSD.f",
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=0.01,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=20,
+        bid=3679.80,
+        ask=3680.00,
+    )
+
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="smc_test",
+    )
+
+    decision = guard.evaluate_trade(intent=intent, symbol_info=spec, snapshot=snapshot)
+
+    assert snapshot.consecutive_losses == 2
+    assert decision.allowed is False
+    assert decision.lot == 0.0
+    assert "chuỗi thua liên tiếp (2/2)" in decision.reason
+
+
+def test_guard_resets_consecutive_loss_count_after_non_loss():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    closed_positions = [
+        ClosedPositionSummary(
+            position_id=1,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-2.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 1, 0, tzinfo=timezone.utc)),
+        ),
+        ClosedPositionSummary(
+            position_id=2,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=0.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc)),
+        ),
+        ClosedPositionSummary(
+            position_id=3,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-3.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
+        ),
+    ]
+    guard = RiskGuard(RiskConfig(max_consecutive_losses=2))
+    connector = FakeMT5ConnectorWithMargin(closed_positions=closed_positions)
+
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+
+    assert snapshot.consecutive_losses == 1
+
+
+def test_guard_uses_millisecond_close_time_for_daily_realized_pnl():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    closed_position = ClosedPositionSummary(
+        position_id=1,
+        symbol="XAUUSD.f",
+        magic=12345,
+        net_pnl=-12.5,
+        close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
+    )
+    guard = RiskGuard(RiskConfig())
+    connector = FakeMT5ConnectorWithMargin(closed_positions=[closed_position])
+
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+
+    assert snapshot.realized_pnl == pytest.approx(-12.5)
+
+
+def test_guard_blocks_buy_with_stop_loss_above_entry():
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    guard = RiskGuard(RiskConfig())
+    connector = FakeMT5ConnectorWithMargin()
+    spec = _make_symbol_with_margin(symbol="XAUUSD.f")
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3681.00,
+        take_profit=3684.00,
+        strategy_name="invalid_sl_test",
+    )
+
+    decision = guard.evaluate_trade(intent=intent, symbol_info=spec, snapshot=snapshot)
+
+    assert decision.allowed is False
+    assert decision.lot == 0.0
+    assert "Stop loss không hợp lệ" in decision.reason
+
+
+def test_guard_restores_loss_streak_after_restart(tmp_path):
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    closed_positions = [
+        ClosedPositionSummary(
+            position_id=1,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-2.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 2, 0, tzinfo=timezone.utc)),
+        ),
+        ClosedPositionSummary(
+            position_id=2,
+            symbol="XAUUSD.f",
+            magic=12345,
+            net_pnl=-3.0,
+            close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
+        ),
+    ]
+    database_path = tmp_path / "risk.sqlite3"
+    first_store = RiskPersistence(database_path)
+    first_guard = RiskGuard(
+        RiskConfig(max_consecutive_losses=2),
+        persistence=first_store,
+        account_key="demo:123",
+        magic=12345,
+    )
+    first_snapshot = first_guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(closed_positions=closed_positions),
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    assert first_snapshot.consecutive_losses == 2
+    first_store.close()
+
+    restarted_store = RiskPersistence(database_path)
+    restarted_guard = RiskGuard(
+        RiskConfig(max_consecutive_losses=2),
+        persistence=restarted_store,
+        account_key="demo:123",
+        magic=12345,
+    )
+    restarted_snapshot = restarted_guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(closed_positions=[]),
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    restarted_store.close()
+
+    assert restarted_snapshot.consecutive_losses == 2
+
+
+def test_guard_blocks_drawdown_from_persisted_equity_peak(tmp_path):
+    now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
+    database_path = tmp_path / "risk.sqlite3"
+    initial_store = RiskPersistence(database_path)
+    initial_store.sync_equity("demo:123", 12345, 1200.0, 0.0, now)
+    initial_store.close()
+
+    store = RiskPersistence(database_path)
+    guard = RiskGuard(
+        RiskConfig(
+            max_daily_loss_pct=100.0,
+            max_drawdown_pct=10.0,
+            max_total_open_risk_pct=100.0,
+        ),
+        persistence=store,
+        account_key="demo:123",
+        magic=12345,
+    )
+    connector = FakeMT5ConnectorWithMargin(balance=1080.0, equity=1080.0)
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+    )
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.00,
+        stop_loss=3678.00,
+        take_profit=3684.00,
+        strategy_name="smc_test",
+    )
+
+    decision = guard.evaluate_trade(
+        intent=intent,
+        symbol_info=_make_symbol_with_margin(symbol="XAUUSD.f"),
+        snapshot=snapshot,
+    )
+    store.close()
+
+    assert snapshot.peak_equity == pytest.approx(1200.0)
+    assert decision.allowed is False
+    assert "drawdown từ equity đỉnh" in decision.reason
+    assert "10.00% >= 10.00%" in decision.reason

@@ -1,0 +1,276 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import sys
+import types
+from typing import Any
+
+import pytest
+
+from connectors import MT5Connector, OrderSide, TradeIntent
+import connectors.mt5_connector as mt5_connector_module
+
+@dataclass
+class _DummyAccount:
+    balance: float = 1000.0
+    equity: float = 995.88
+
+
+@dataclass
+class _DummySymbolInfo:
+    digits: int = 2
+    point: float = 0.01
+    trade_tick_size: float = 0.01
+    trade_tick_value: float = 1.0
+    trade_contract_size: float = 100.0
+    volume_min: float = 0.01
+    volume_max: float = 20.0
+    volume_step: float = 0.01
+    spread: int = 47
+    trade_stops_level: int = 10
+    filling_mode: int = 2  # IOC
+
+
+@dataclass
+class _DummyTick:
+    bid: float = 3680.00
+    ask: float = 3680.47
+
+
+@dataclass
+class _DummyPosition:
+    ticket: int
+    identifier: int
+    symbol: str
+    type: int
+    volume: float
+    price_open: float
+    sl: float
+    tp: float
+    magic: int
+    comment: str
+
+
+@dataclass
+class _DummyDeal:
+    ticket: int
+    position_id: int
+    symbol: str
+    magic: int
+    entry: int
+    profit: float
+    swap: float
+    commission: float
+    time_msc: int
+    time: int = 0
+
+
+@dataclass
+class _DummyOrderResult:
+    retcode: int
+    order: int
+    price: float
+    comment: str
+
+
+class _FakeMT5Module:
+    TRADE_ACTION_DEAL = 1
+    ORDER_TYPE_BUY = 0
+    ORDER_TYPE_SELL = 1
+    ORDER_TIME_GTC = 0
+    ORDER_FILLING_FOK = 0
+    ORDER_FILLING_IOC = 1
+    ORDER_FILLING_RETURN = 2
+    TRADE_RETCODE_DONE = 10009
+    TRADE_RETCODE_INVALID_FILL = 10030
+    POSITION_TYPE_BUY = 0
+    POSITION_TYPE_SELL = 1
+    DEAL_ENTRY_IN = 0
+    DEAL_ENTRY_OUT = 1
+    DEAL_ENTRY_INOUT = 2
+
+    def __init__(self) -> None:
+        self.connected = False
+        self.sent_requests: list[dict[str, Any]] = []
+        self.positions: list[_DummyPosition] = []
+        self.deals: list[_DummyDeal] = []
+        self.fail_first_fill = False
+
+    def initialize(self, **kwargs: Any) -> bool:
+        self.connected = True
+        return True
+
+    def shutdown(self) -> None:
+        self.connected = False
+
+    def terminal_info(self) -> object | None:
+        return object() if self.connected else None
+
+    def last_error(self) -> tuple[int, str]:
+        return (0, "No error")
+
+    def account_info(self) -> _DummyAccount:
+        return _DummyAccount()
+
+    def symbol_select(self, symbol: str, enable: bool) -> bool:
+        return True
+
+    def symbol_info(self, symbol: str) -> _DummySymbolInfo:
+        return _DummySymbolInfo()
+
+    def symbol_info_tick(self, symbol: str) -> _DummyTick:
+        return _DummyTick()
+
+    def positions_get(
+        self,
+        symbol: str | None = None,
+        ticket: int | None = None,
+    ) -> list[_DummyPosition]:
+        items = self.positions
+        if ticket is not None:
+            return [p for p in items if p.ticket == ticket]
+        if symbol is not None:
+            return [p for p in items if p.symbol == symbol]
+        return list(items)
+
+    def history_deals_get(
+        self,
+        date_from: datetime,
+        date_to: datetime,
+    ) -> list[_DummyDeal]:
+        return list(self.deals)
+
+    def order_send(self, request: dict[str, Any]) -> _DummyOrderResult:
+        self.sent_requests.append(dict(request))
+        if self.fail_first_fill and len(self.sent_requests) == 1:
+            return _DummyOrderResult(
+                retcode=self.TRADE_RETCODE_INVALID_FILL,
+                order=0,
+                price=0.0,
+                comment="Invalid fill",
+            )
+        return _DummyOrderResult(
+            retcode=self.TRADE_RETCODE_DONE,
+            order=999001,
+            price=float(request["price"]),
+            comment="Request executed",
+        )
+
+
+@pytest.fixture
+def fake_mt5(monkeypatch: pytest.MonkeyPatch) -> _FakeMT5Module:
+    fake = _FakeMT5Module()
+    mod = types.ModuleType("MetaTrader5")
+    for attr in dir(fake):
+        if not attr.startswith("__"):
+            setattr(mod, attr, getattr(fake, attr))
+    mod.initialize = fake.initialize  # type: ignore[attr-defined]
+    mod.shutdown = fake.shutdown  # type: ignore[attr-defined]
+    mod.terminal_info = fake.terminal_info  # type: ignore[attr-defined]
+    mod.last_error = fake.last_error  # type: ignore[attr-defined]
+    mod.account_info = fake.account_info  # type: ignore[attr-defined]
+    mod.symbol_select = fake.symbol_select  # type: ignore[attr-defined]
+    mod.symbol_info = fake.symbol_info  # type: ignore[attr-defined]
+    mod.symbol_info_tick = fake.symbol_info_tick  # type: ignore[attr-defined]
+    mod.positions_get = fake.positions_get  # type: ignore[attr-defined]
+    mod.history_deals_get = fake.history_deals_get  # type: ignore[attr-defined]
+    mod.order_send = fake.order_send  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(mt5_connector_module, "mt5", mod)
+    return fake
+
+
+def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
+    conn = MT5Connector()
+    assert conn.connect() is True
+    assert conn.is_connected() is True
+    assert conn.get_account_metrics() == (1000.0, 995.88)
+
+    spec = conn.get_symbol_info("XAUUSD.f")
+    assert spec.digits == 2
+    assert spec.bid == 3680.00
+    assert spec.ask == 3680.47
+
+    conn.shutdown()
+    assert conn.is_connected() is False
+
+
+def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Module) -> None:
+    fake_mt5.fail_first_fill = True
+    conn = MT5Connector()
+    conn.connect()
+
+    # stops_level=10, point=0.01 -> min distance = 12 points = 0.12; sl=3680.45 quá gần ask=3680.47
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3680.45,
+        take_profit=3685.00,
+    )
+    res = conn.send_market_order(intent=intent, lot=0.02, magic=202612)
+
+    assert res.success is True
+    assert res.retcode == 10009
+    assert len(fake_mt5.sent_requests) == 2
+    assert float(fake_mt5.sent_requests[-1]["sl"]) <= 3680.35
+
+
+def test_open_and_close_positions_by_ticket_and_magic(fake_mt5: _FakeMT5Module) -> None:
+    fake_mt5.positions = [
+        _DummyPosition(101, 5001, "XAUUSD.f", 0, 0.02, 3680.0, 3678.0, 3684.0, 202612, "bot"),
+        _DummyPosition(102, 5002, "XAUUSD.f", 1, 0.01, 3681.0, 3683.0, 3677.0, 202612, "bot"),
+        _DummyPosition(103, 5003, "XAUUSD.f", 0, 0.05, 3679.0, 3677.0, 3683.0, 999999, "other"),
+    ]
+    conn = MT5Connector()
+    conn.connect()
+
+    bot_open = conn.get_open_positions(symbol="XAUUSD.f", magic=202612)
+    assert [p.ticket for p in bot_open] == [101, 102]
+
+    close_one = conn.close_position_by_ticket(101)
+    assert close_one.success is True
+    assert close_one.ticket == 101
+
+    close_bot_all = conn.close_positions_by_magic(magic=202612, symbol="XAUUSD.f")
+    assert len(close_bot_all) == 2
+    assert all(r.success for r in close_bot_all)
+
+
+def test_get_closed_positions_by_magic_groups_partial_exits(fake_mt5: _FakeMT5Module) -> None:
+    now_msc = int(datetime.now(timezone.utc).timestamp() * 1000)
+    fake_mt5.deals = [
+        # Vị thế 7001 đóng 2 phần (tổng -4.12)
+        _DummyDeal(1, 7001, "XAUUSD.f", 202612, 1, -2.00, -0.10, -0.02, now_msc - 2000),
+        _DummyDeal(2, 7001, "XAUUSD.f", 202612, 1, -2.00, 0.0, 0.0, now_msc - 1000),
+        # Magic khác phải bị bỏ qua
+        _DummyDeal(3, 7002, "XAUUSD.f", 111111, 1, -50.0, 0.0, 0.0, now_msc - 500),
+        # Deal mở (DEAL_ENTRY_IN) phải bị bỏ qua
+        _DummyDeal(4, 7003, "XAUUSD.f", 202612, 0, 0.0, 0.0, 0.0, now_msc - 200),
+    ]
+    conn = MT5Connector()
+    conn.connect()
+
+    closed = conn.get_closed_positions_by_magic(
+        magic=202612,
+        from_utc=datetime.now(timezone.utc) - timedelta(hours=1),
+        symbol="XAUUSD.f",
+    )
+    assert len(closed) == 1
+    assert closed[0].position_id == 7001
+    assert closed[0].net_pnl == -4.12
+
+
+def test_get_closed_positions_by_magic_raises_when_history_query_fails(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    conn = MT5Connector()
+    assert conn.connect() is True
+    mt5_connector_module.mt5.history_deals_get = lambda *_args: None  # type: ignore[attr-defined]
+
+    with pytest.raises(RuntimeError, match="Không thể lấy lịch sử deal"):
+        conn.get_closed_positions_by_magic(
+            magic=12345,
+            from_utc=datetime(2026, 12, 17, tzinfo=timezone.utc),
+        )
