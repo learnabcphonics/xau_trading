@@ -296,7 +296,10 @@ class MT5Connector(BaseBrokerConnector):
                 )
 
             last_result = result
-            if int(result.retcode) == int(mt5.TRADE_RETCODE_DONE):  # type: ignore[attr-defined]
+            if int(result.retcode) in {
+                int(mt5.TRADE_RETCODE_DONE),  # type: ignore[attr-defined]
+                int(mt5.TRADE_RETCODE_DONE_PARTIAL),  # type: ignore[attr-defined]
+            }:
                 return OrderExecutionResult(
                     success=True,
                     ticket=int(result.order) if result.order else None,
@@ -326,7 +329,11 @@ class MT5Connector(BaseBrokerConnector):
             raise RuntimeError("MT5 chưa kết nối.")
 
         positions = mt5.positions_get(symbol=symbol) if symbol else mt5.positions_get()  # type: ignore[attr-defined]
-        if positions is None or len(positions) == 0:
+        if positions is None:
+            raise RuntimeError(
+                f"Không thể lấy danh sách vị thế từ MT5: {mt5.last_error()}"  # type: ignore[attr-defined]
+            )
+        if len(positions) == 0:
             return []
 
         result: list[OpenPositionInfo] = []
@@ -466,7 +473,16 @@ class MT5Connector(BaseBrokerConnector):
             )
 
         positions = mt5.positions_get(ticket=int(ticket))  # type: ignore[attr-defined]
-        if positions is None or len(positions) == 0:
+        if positions is None:
+            return PositionCloseResult(
+                ticket=int(ticket),
+                symbol="",
+                success=False,
+                close_price=None,
+                retcode=-2,
+                message=f"Không thể truy vấn vị thế từ MT5: {mt5.last_error()}",  # type: ignore[attr-defined]
+            )
+        if len(positions) == 0:
             return PositionCloseResult(
                 ticket=int(ticket),
                 symbol="",
@@ -495,7 +511,11 @@ class MT5Connector(BaseBrokerConnector):
             raise RuntimeError("MT5 chưa kết nối.")
 
         positions = mt5.positions_get(symbol=symbol) if symbol else mt5.positions_get()  # type: ignore[attr-defined]
-        if positions is None or len(positions) == 0:
+        if positions is None:
+            raise RuntimeError(
+                f"Không thể lấy danh sách vị thế từ MT5: {mt5.last_error()}"  # type: ignore[attr-defined]
+            )
+        if len(positions) == 0:
             return []
 
         results: list[PositionCloseResult] = []
@@ -557,6 +577,30 @@ class MT5Connector(BaseBrokerConnector):
             d_magic = int(getattr(d, "magic", 0))
             if int(getattr(d, "entry", -1)) in entry_in_types and d_magic != 0:
                 position_magic[pos_id] = d_magic
+
+        for deal in deals:
+            if int(getattr(deal, "entry", -1)) not in exit_entries:
+                continue
+            pos_id = int(getattr(deal, "position_id", 0) or getattr(deal, "ticket", 0))
+            if int(getattr(deal, "magic", 0)) != 0 or pos_id in position_magic:
+                continue
+
+            position_deals = mt5.history_deals_get(  # type: ignore[attr-defined]
+                position=pos_id
+            )
+            if position_deals is None:
+                last_error = mt5.last_error()  # type: ignore[attr-defined]
+                raise RuntimeError(
+                    f"Không thể xác minh magic cho position_id={pos_id}: {last_error}"
+                )
+            for position_deal in position_deals:
+                position_magic_value = int(getattr(position_deal, "magic", 0))
+                if (
+                    int(getattr(position_deal, "entry", -1)) in entry_in_types
+                    and position_magic_value != 0
+                ):
+                    position_magic[pos_id] = position_magic_value
+                    break
 
         # Bước 2 & 3: Lọc deal đóng khớp magic (kể cả khi deal đóng bị ghi magic=0) và gom theo position_id
         grouped: dict[int, _GroupedPos] = {}

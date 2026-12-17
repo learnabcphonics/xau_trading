@@ -42,6 +42,7 @@ class AccountRiskSnapshot:
     note: Optional[str] = None
     peak_equity: float = 0.0
     day_start_equity: float = 0.0
+    unquantified_open_risk_count: int = 0
 
     @property
     def base_capital(self) -> float:

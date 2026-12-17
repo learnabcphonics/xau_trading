@@ -91,6 +91,7 @@ class _FakeMT5Module:
     ORDER_FILLING_IOC = 1
     ORDER_FILLING_RETURN = 2
     TRADE_RETCODE_DONE = 10009
+    TRADE_RETCODE_DONE_PARTIAL = 10010
     TRADE_RETCODE_INVALID_FILL = 10030
     POSITION_TYPE_BUY = 0
     POSITION_TYPE_SELL = 1
@@ -102,12 +103,16 @@ class _FakeMT5Module:
         self.connected = False
         self.sent_requests: list[dict[str, Any]] = []
         self.positions: list[_DummyPosition] = []
+        self.positions_error = False
         self.deals: list[_DummyDeal] = []
+        self.history_range_deals: list[_DummyDeal] | None = None
         self.fail_first_fill = False
+        self.partial_fill = False
         self.account = _DummyAccount()
         self.margin_result: float | None = 250.0
         self.margin_calculations: list[tuple[int, str, float, float]] = []
         self.history_query_ranges: list[tuple[datetime, datetime]] = []
+        self.history_position_queries: list[int] = []
         self.tick_time_msc = 0
         self.tick_time_increment_msc = 0
 
@@ -122,7 +127,7 @@ class _FakeMT5Module:
         return object() if self.connected else None
 
     def last_error(self) -> tuple[int, str]:
-        return (0, "No error")
+        return (1, "positions unavailable") if self.positions_error else (0, "No error")
 
     def account_info(self) -> _DummyAccount:
         return self.account
@@ -142,7 +147,9 @@ class _FakeMT5Module:
         self,
         symbol: str | None = None,
         ticket: int | None = None,
-    ) -> list[_DummyPosition]:
+    ) -> list[_DummyPosition] | None:
+        if self.positions_error:
+            return None
         items = self.positions
         if ticket is not None:
             return [p for p in items if p.ticket == ticket]
@@ -152,10 +159,17 @@ class _FakeMT5Module:
 
     def history_deals_get(
         self,
-        date_from: datetime,
-        date_to: datetime,
+        date_from: datetime | None = None,
+        date_to: datetime | None = None,
+        position: int | None = None,
     ) -> list[_DummyDeal]:
+        if position is not None:
+            self.history_position_queries.append(position)
+            return [deal for deal in self.deals if deal.position_id == position]
+        assert date_from is not None and date_to is not None
         self.history_query_ranges.append((date_from, date_to))
+        if self.history_range_deals is not None:
+            return list(self.history_range_deals)
         return list(self.deals)
 
     def order_calc_margin(
@@ -178,7 +192,11 @@ class _FakeMT5Module:
                 comment="Invalid fill",
             )
         return _DummyOrderResult(
-            retcode=self.TRADE_RETCODE_DONE,
+            retcode=(
+                self.TRADE_RETCODE_DONE_PARTIAL
+                if self.partial_fill
+                else self.TRADE_RETCODE_DONE
+            ),
             order=999001,
             price=float(request["price"]),
             comment="Request executed",
@@ -297,6 +315,38 @@ def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Modul
     assert float(fake_mt5.sent_requests[-1]["sl"]) <= 3680.35
 
 
+def test_send_market_order_treats_partial_fill_as_accepted(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.partial_fill = True
+    conn = MT5Connector(login=123, server="demo")
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    result = conn.send_market_order(intent=intent, lot=0.01, magic=202612)
+
+    assert result.success is True
+    assert result.retcode == fake_mt5.TRADE_RETCODE_DONE_PARTIAL
+    conn.shutdown()
+
+
+def test_get_open_positions_raises_when_mt5_query_fails(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.positions_error = True
+    conn = MT5Connector()
+    conn.connect()
+
+    with pytest.raises(RuntimeError, match="positions unavailable"):
+        conn.get_open_positions(magic=202612)
+    conn.shutdown()
+
+
 def test_send_market_order_blocks_real_account_without_opt_in(
     fake_mt5: _FakeMT5Module,
 ) -> None:
@@ -399,6 +449,33 @@ def test_get_closed_positions_by_magic_groups_partial_exits(fake_mt5: _FakeMT5Mo
     assert len(closed) == 1
     assert closed[0].position_id == 7001
     assert closed[0].net_pnl == -4.12
+
+
+def test_closed_deal_magic_is_resolved_when_open_deal_is_outside_query_window(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    now_msc = int(datetime.now(timezone.utc).timestamp() * 1000)
+    opening = _DummyDeal(
+        1, 7001, "XAUUSD.f", 202612, 0, 0.0, 0.0, 0.0, now_msc - 86_400_000
+    )
+    closing = _DummyDeal(
+        2, 7001, "XAUUSD.f", 0, 1, -3.0, 0.0, 0.0, now_msc - 1000
+    )
+    fake_mt5.deals = [opening, closing]
+    fake_mt5.history_range_deals = [closing]
+    conn = MT5Connector()
+    conn.connect()
+
+    closed = conn.get_closed_positions_by_magic(
+        magic=202612,
+        from_utc=datetime.now(timezone.utc) - timedelta(hours=1),
+    )
+
+    assert len(closed) == 1
+    assert closed[0].position_id == 7001
+    assert closed[0].net_pnl == -3.0
+    assert fake_mt5.history_position_queries == [7001]
+    conn.shutdown()
 
 
 def test_closed_history_uses_server_clock_and_normalizes_close_time(

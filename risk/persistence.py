@@ -247,43 +247,58 @@ class RiskPersistence:
         open_position_ids: set[int],
         history_position_ids: set[int],
     ) -> list[Optional[int]]:
-        rows = self._connection.execute(
-            """
-            SELECT event.ticket
-            FROM risk_decisions AS decision
-            JOIN execution_events AS event
-                ON event.decision_id = decision.decision_id
-            WHERE decision.account_key=? AND decision.magic=?
-                AND (? IS NULL OR decision.symbol=?)
-                AND event.status IN (
-                    'dispatch_started', 'accepted', 'broker_accepted',
-                    'execution_unknown', 'position_confirmed'
+        with self._transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT event.event_id, event.ticket
+                FROM risk_decisions AS decision
+                JOIN execution_events AS event
+                    ON event.decision_id = decision.decision_id
+                WHERE decision.account_key=? AND decision.magic=?
+                    AND (? IS NULL OR decision.symbol=?)
+                    AND event.status IN (
+                        'dispatch_started', 'accepted', 'broker_accepted',
+                        'execution_unknown', 'position_confirmed'
+                    )
+                    AND event.event_id = (
+                        SELECT MAX(latest.event_id)
+                        FROM execution_events AS latest
+                        WHERE latest.decision_id = event.decision_id
+                    )
+                """,
+                (account_key, int(magic), symbol, symbol),
+            ).fetchall()
+            persisted_rows = connection.execute(
+                """
+                SELECT position_id FROM closed_positions
+                WHERE account_key=? AND magic=?
+                """,
+                (account_key, int(magic)),
+            ).fetchall()
+            known_ids = (
+                open_position_ids
+                | history_position_ids
+                | {int(row["position_id"]) for row in persisted_rows}
+            )
+            unresolved: list[Optional[int]] = []
+            for row in rows:
+                ticket = None if row["ticket"] is None else int(row["ticket"])
+                if ticket is None or ticket not in known_ids:
+                    unresolved.append(ticket)
+                    continue
+                connection.execute(
+                    """
+                    UPDATE execution_events
+                    SET status='position_confirmed'
+                    WHERE event_id=? AND event_id=(
+                        SELECT MAX(latest.event_id)
+                        FROM execution_events AS latest
+                        WHERE latest.decision_id=execution_events.decision_id
+                    )
+                    """,
+                    (int(row["event_id"]),),
                 )
-                AND event.event_id = (
-                    SELECT MAX(latest.event_id)
-                    FROM execution_events AS latest
-                    WHERE latest.decision_id = event.decision_id
-                )
-            """,
-            (account_key, int(magic), symbol, symbol),
-        ).fetchall()
-        persisted_rows = self._connection.execute(
-            """
-            SELECT position_id FROM closed_positions
-            WHERE account_key=? AND magic=?
-            """,
-            (account_key, int(magic)),
-        ).fetchall()
-        known_ids = (
-            open_position_ids
-            | history_position_ids
-            | {int(row["position_id"]) for row in persisted_rows}
-        )
-        return [
-            None if row["ticket"] is None else int(row["ticket"])
-            for row in rows
-            if row["ticket"] is None or int(row["ticket"]) not in known_ids
-        ]
+            return unresolved
 
     def get_closed_position_ids_in_window(
         self,

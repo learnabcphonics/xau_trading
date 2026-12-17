@@ -363,6 +363,57 @@ def test_guard_blocks_when_projected_open_risk_exceeds_max_total_open_risk_pct()
     assert "tổng rủi ro mở" in decision.reason
 
 
+def test_guard_blocks_new_trade_when_existing_position_risk_cannot_be_quantified():
+    now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
+    guard = RiskGuard(
+        RiskConfig(
+            max_open_positions=5,
+            max_positions_per_symbol=5,
+            max_total_open_risk_pct=100.0,
+        )
+    )
+    spec = _make_symbol_info(symbol="XAUUSD.f")
+    connector = FakeMT5ConnectorWithMargin(
+        open_positions=[
+            OpenPositionInfo(
+                ticket=1,
+                position_id=1,
+                symbol="XAUUSD.f",
+                side=OrderSide.BUY,
+                volume=0.1,
+                price_open=3680.0,
+                sl=0.0,
+                tp=3684.0,
+                magic=12345,
+                comment="manual without stop loss",
+            )
+        ]
+    )
+
+    snapshot = guard.build_snapshot(
+        connector=connector,
+        magic=12345,
+        symbol="XAUUSD.f",
+        now_utc=now,
+        symbol_info_resolver=lambda symbol: spec if symbol == "XAUUSD.f" else None,
+    )
+    decision = guard.evaluate_trade(
+        intent=TradeIntent(
+            symbol="XAUUSD.f",
+            side=OrderSide.BUY,
+            entry_price=3680.0,
+            stop_loss=3678.0,
+        ),
+        symbol_info=spec,
+        snapshot=snapshot,
+    )
+
+    assert snapshot.open_risk_amount == 0.0
+    assert snapshot.unquantified_open_risk_count == 1
+    assert decision.allowed is False
+    assert "không thể định lượng rủi ro" in decision.reason.lower()
+
+
 def test_guard_blocks_when_required_margin_exceeds_usable_free_margin():
     now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
     # Equity = 1000.0, risk_per_trade_pct = 2.0% ($20), SL distance = 2.00 ($2/lot) -> lot = 10.0

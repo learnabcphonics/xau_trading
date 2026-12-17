@@ -6,7 +6,13 @@ import time
 from typing import Optional
 
 from config.settings import AppSettings
-from connectors.base import AccountTradeMode, OrderSide, SymbolInfo, TradeIntent
+from connectors.base import (
+    AccountTradingInfo,
+    AccountTradeMode,
+    OrderSide,
+    SymbolInfo,
+    TradeIntent,
+)
 from connectors.mt5_connector import MT5Connector
 from risk.guard import RiskGuard
 from risk.persistence import RiskPersistence
@@ -62,26 +68,34 @@ def build_test_intent(
     )
 
 
-def _account_order_block_reason(settings: AppSettings, connector: MT5Connector) -> Optional[str]:
+def _account_order_block_reason(
+    settings: AppSettings,
+    connector: MT5Connector,
+    account_info: Optional[AccountTradingInfo] = None,
+) -> Optional[str]:
     if settings.mt5_login is None or settings.mt5_server is None:
         return "MT5_LOGIN và MT5_SERVER phải được cấu hình để xác minh tài khoản trước khi gửi lệnh."
 
-    try:
-        account = connector.get_account_trading_info()
-    except RuntimeError as error:
-        return f"Không xác minh được tài khoản MT5; chặn gửi lệnh: {error}"
+    if account_info is None:
+        try:
+            account_info = connector.get_account_trading_info()
+        except RuntimeError as error:
+            return f"Không xác minh được tài khoản MT5; chặn gửi lệnh: {error}"
 
-    if account.login != settings.mt5_login:
+    if account_info.login != settings.mt5_login:
         return "MT5 login không khớp cấu hình; chặn gửi lệnh."
-    if account.server.casefold() != settings.mt5_server.casefold():
+    if account_info.server.casefold() != settings.mt5_server.casefold():
         return "MT5 server không khớp cấu hình; chặn gửi lệnh."
-    if account.trade_mode == AccountTradeMode.DEMO:
+    if account_info.trade_mode == AccountTradeMode.DEMO:
         return None
-    if account.trade_mode == AccountTradeMode.REAL and settings.allow_live_trading:
+    if account_info.trade_mode == AccountTradeMode.REAL and settings.allow_live_trading:
         return None
-    if account.trade_mode == AccountTradeMode.REAL:
+    if account_info.trade_mode == AccountTradeMode.REAL:
         return "Tài khoản live bị chặn; cần bật ALLOW_LIVE_TRADING=true để cho phép."
-    return f"Loại tài khoản MT5 không được hỗ trợ ({account.trade_mode.value}); chặn gửi lệnh."
+    return (
+        f"Loại tài khoản MT5 không được hỗ trợ ({account_info.trade_mode.value}); "
+        "chặn gửi lệnh."
+    )
 
 
 def run_once(
@@ -274,38 +288,66 @@ def run_sync_only(
         raise ValueError("poll_seconds không được âm.")
     if max_cycles is not None and max_cycles < 1:
         raise ValueError("max_cycles phải lớn hơn 0 hoặc là None.")
+    if max_cycles is None and poll_seconds == 0:
+        raise ValueError("poll_seconds phải lớn hơn 0 khi chạy sync-only liên tục.")
 
     cycle = 0
     while max_cycles is None or cycle < max_cycles:
         cycle += 1
-        account_block_reason = _account_order_block_reason(settings, connector)
-        if account_block_reason is not None:
+        if settings.mt5_login is None or settings.mt5_server is None:
             raise RuntimeError(
-                f"Sync-only dừng vì không xác minh được tài khoản: {account_block_reason}"
+                "Sync-only cần MT5_LOGIN và MT5_SERVER để xác minh đúng tài khoản."
             )
 
-        snapshot = guard.build_snapshot(
-            connector=connector,
-            magic=settings.magic_number,
-            symbol=settings.symbol,
-            expect_closed_positions=guard.config.block_when_history_unsynced,
-            symbol_info_resolver=connector.get_symbol_info,
-        )
-        if snapshot.history_synced:
-            logger.info(
-                "SYNC-ONLY cycle=%d history_synced=true closed=%d realized_pnl=%.2f "
-                "consecutive_losses=%d",
+        try:
+            account_info = connector.get_account_trading_info()
+        except RuntimeError as error:
+            logger.warning(
+                "SYNC-ONLY cycle=%d account verification failed; retrying next cycle: %s",
                 cycle,
-                snapshot.closed_positions_count,
-                snapshot.realized_pnl,
-                snapshot.consecutive_losses,
+                error,
             )
         else:
-            logger.warning(
-                "SYNC-ONLY cycle=%d history_synced=false; watermark được giữ nguyên. %s",
-                cycle,
-                snapshot.note or "",
+            account_block_reason = _account_order_block_reason(
+                settings,
+                connector,
+                account_info=account_info,
             )
+            if account_block_reason is not None:
+                raise RuntimeError(
+                    f"Sync-only dừng vì không xác minh được tài khoản: {account_block_reason}"
+                )
+
+            try:
+                snapshot = guard.build_snapshot(
+                    connector=connector,
+                    magic=settings.magic_number,
+                    symbol=settings.symbol,
+                    expect_closed_positions=guard.config.block_when_history_unsynced,
+                    symbol_info_resolver=connector.get_symbol_info,
+                )
+            except RuntimeError as error:
+                logger.warning(
+                    "SYNC-ONLY cycle=%d sync failed; retrying next cycle: %s",
+                    cycle,
+                    error,
+                )
+            else:
+                if snapshot.history_synced:
+                    logger.info(
+                        "SYNC-ONLY cycle=%d history_synced=true closed=%d realized_pnl=%.2f "
+                        "consecutive_losses=%d",
+                        cycle,
+                        snapshot.closed_positions_count,
+                        snapshot.realized_pnl,
+                        snapshot.consecutive_losses,
+                    )
+                else:
+                    logger.warning(
+                        "SYNC-ONLY cycle=%d history_synced=false; watermark được giữ nguyên. %s",
+                        cycle,
+                        snapshot.note or "",
+                    )
 
         if max_cycles is None or cycle < max_cycles:
             time.sleep(poll_seconds)

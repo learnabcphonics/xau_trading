@@ -44,10 +44,15 @@ def _count_consecutive_losses(closed_positions: list[ClosedPositionSummary]) -> 
 def _estimate_position_risk_money(
     pos: OpenPositionInfo,
     symbol_info: Optional[SymbolInfo],
-) -> float:
+) -> Optional[float]:
     """Ước lượng rủi ro còn lại (tiền tài khoản) của 1 vị thế đang mở nếu có SL bất lợi."""
-    if pos.sl is None or pos.sl <= 0 or pos.price_open <= 0 or pos.volume <= 0:
-        return 0.0
+    if pos.sl is None or pos.price_open is None or pos.volume is None:
+        return None
+    values = (pos.sl, pos.price_open, pos.volume)
+    if not all(isfinite(float(value)) for value in values):
+        return None
+    if pos.sl <= 0 or pos.price_open <= 0 or pos.volume <= 0:
+        return None
 
     if pos.side == OrderSide.BUY and pos.sl >= pos.price_open:
         return 0.0
@@ -55,11 +60,18 @@ def _estimate_position_risk_money(
         return 0.0
 
     price_distance = abs(float(pos.price_open) - float(pos.sl))
-    if symbol_info is not None and symbol_info.tick_size > 0 and symbol_info.tick_value > 0:
-        ticks = price_distance / float(symbol_info.tick_size)
-        return ticks * float(symbol_info.tick_value) * float(pos.volume)
+    if symbol_info is None:
+        return None
+    if (
+        not isfinite(float(symbol_info.tick_size))
+        or not isfinite(float(symbol_info.tick_value))
+        or symbol_info.tick_size <= 0
+        or symbol_info.tick_value <= 0
+    ):
+        return None
 
-    return 0.0
+    ticks = price_distance / float(symbol_info.tick_size)
+    return ticks * float(symbol_info.tick_value) * float(pos.volume)
 
 
 def _estimate_new_trade_risk_money(
@@ -146,9 +158,14 @@ class RiskGuard:
         )
 
         open_risk_money = 0.0
+        unquantified_open_risk_count = 0
         for pos in magic_open_positions:
             pos_sym_info = symbol_info_resolver(pos.symbol) if callable(symbol_info_resolver) else None
-            open_risk_money += _estimate_position_risk_money(pos, pos_sym_info)
+            position_risk = _estimate_position_risk_money(pos, pos_sym_info)
+            if position_risk is None:
+                unquantified_open_risk_count += 1
+            else:
+                open_risk_money += position_risk
 
         base_capital = float(equity) if float(equity) > 0 else float(balance)
         open_risk_pct = round((open_risk_money / base_capital) * 100.0, 4) if base_capital > 0 else 0.0
@@ -272,6 +289,7 @@ class RiskGuard:
             note=note,
             peak_equity=peak_equity,
             day_start_equity=day_start_equity,
+            unquantified_open_risk_count=unquantified_open_risk_count,
         )
 
     def evaluate_trade(
@@ -307,6 +325,19 @@ class RiskGuard:
                 allowed=False,
                 lot=0.0,
                 reason="Lịch sử lệnh đóng chưa đồng bộ cache MT5.",
+                evaluated_at_utc=now_dt,
+                snapshot=snapshot,
+            )
+
+        if snapshot.unquantified_open_risk_count > 0:
+            return RiskDecision(
+                allowed=False,
+                lot=0.0,
+                reason=(
+                    "Không thể định lượng rủi ro của "
+                    f"{snapshot.unquantified_open_risk_count} vị thế đang mở "
+                    "do thiếu SL hợp lệ hoặc thông số symbol."
+                ),
                 evaluated_at_utc=now_dt,
                 snapshot=snapshot,
             )

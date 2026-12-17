@@ -276,12 +276,29 @@ def test_legacy_accepted_event_blocks_duplicate_order_submission(tmp_path):
         retry_decision_id,
         "Retry after restart.",
     ) is False
+    assert restarted_store.get_unreconciled_execution_tickets(
+        account_key="demo:123",
+        magic=12345,
+        symbol="XAUUSD.f",
+        open_position_ids={7654321},
+        history_position_ids=set(),
+    ) == []
+    assert restarted_store.start_order_submission_if_clear(
+        "demo:123",
+        12345,
+        "XAUUSD.f",
+        retry_decision_id,
+        "A later retry after reconciliation.",
+    ) is True
     statuses = restarted_store._connection.execute(
         "SELECT status FROM execution_events ORDER BY event_id"
     ).fetchall()
     restarted_store.close()
 
-    assert [row["status"] for row in statuses] == ["accepted"]
+    assert [row["status"] for row in statuses] == [
+        "position_confirmed",
+        "dispatch_started",
+    ]
 
 
 def test_legacy_account_state_is_imported_only_once(tmp_path):
@@ -433,6 +450,70 @@ def test_sync_only_loop_updates_risk_state_without_sending_orders(tmp_path):
     assert connector.get_closed_positions_by_magic.call_count == 2
     assert rows == [(7654321, -1.25)]
     connector.send_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("failure_point", ["account", "snapshot"])
+def test_sync_only_retries_transient_mt5_errors(
+    tmp_path,
+    caplog,
+    failure_point: str,
+):
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password=None,
+        mt5_server="demo",
+        mt5_path=None,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    account_info = AccountTradingInfo(
+        login=123,
+        server="demo",
+        trade_mode=AccountTradeMode.DEMO,
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 1000.0)
+    connector.get_free_margin.return_value = 900.0
+    connector.get_open_positions.return_value = []
+    connector.get_closed_positions_by_magic.return_value = []
+    connector.get_account_trading_info.side_effect = [account_info, account_info]
+
+    if failure_point == "account":
+        connector.get_account_trading_info.side_effect = [
+            RuntimeError("temporary account read failure"),
+            account_info,
+        ]
+    else:
+        connector.get_closed_positions_by_magic.side_effect = [
+            RuntimeError("temporary history read failure"),
+            [],
+        ]
+
+    persistence = RiskPersistence(tmp_path / f"{failure_point}.sqlite3")
+    guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=persistence,
+        account_key="demo:123",
+        magic=12345,
+    )
+    run_sync_only(
+        settings=settings,
+        connector=connector,
+        guard=guard,
+        logger=logging.getLogger("test-sync-only-retry"),
+        poll_seconds=0,
+        max_cycles=2,
+    )
+    persistence.close()
+
+    assert connector.get_account_trading_info.call_count == 2
+    assert connector.send_market_order.call_count == 0
+    assert "retrying next cycle" in caplog.text
+    if failure_point == "account":
+        assert connector.get_closed_positions_by_magic.call_count == 1
+    else:
+        assert connector.get_closed_positions_by_magic.call_count == 2
 
 
 @pytest.mark.parametrize(
