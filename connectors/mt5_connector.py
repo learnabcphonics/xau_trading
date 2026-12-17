@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from math import isfinite
+import time
 from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
 
@@ -612,11 +613,28 @@ class MT5Connector(BaseBrokerConnector):
         if self.history_reference_symbol is None:
             return timedelta(0)
 
-        tick = mt5.symbol_info_tick(self.history_reference_symbol)  # type: ignore[attr-defined]
-        tick_time_msc = int(getattr(tick, "time_msc", 0) or 0) if tick is not None else 0
-        if tick_time_msc <= 0:
+        first_tick = mt5.symbol_info_tick(self.history_reference_symbol)  # type: ignore[attr-defined]
+        first_tick_time_msc = (
+            int(getattr(first_tick, "time_msc", 0) or 0)
+            if first_tick is not None
+            else 0
+        )
+        if first_tick_time_msc <= 0:
             raise RuntimeError(
                 f"Không xác định được giờ server MT5 từ tick '{self.history_reference_symbol}'."
+            )
+
+        time.sleep(1.0)
+        second_tick = mt5.symbol_info_tick(self.history_reference_symbol)  # type: ignore[attr-defined]
+        tick_time_msc = (
+            int(getattr(second_tick, "time_msc", 0) or 0)
+            if second_tick is not None
+            else 0
+        )
+        if tick_time_msc <= first_tick_time_msc:
+            raise RuntimeError(
+                f"Tick tham chiếu '{self.history_reference_symbol}' không tiến triển; "
+                "không thể xác minh độ mới để đọc history."
             )
 
         now_msc = int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -627,8 +645,8 @@ class MT5Connector(BaseBrokerConnector):
         if abs(offset_msc) > max_offset_msc:
             raise RuntimeError("Độ lệch giờ server MT5 nằm ngoài phạm vi hợp lệ.")
 
-        tick_age_msc = now_msc + offset_msc - tick_time_msc
-        if abs(tick_age_msc) > 5 * 60 * 1000:
+        offset_alignment_error_msc = now_msc + offset_msc - tick_time_msc
+        if abs(offset_alignment_error_msc) > 5 * 60 * 1000:
             raise RuntimeError(
                 f"Không xác định được độ lệch giờ server đáng tin cậy từ tick '{self.history_reference_symbol}'."
             )

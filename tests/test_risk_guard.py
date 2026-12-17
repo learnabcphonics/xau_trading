@@ -15,7 +15,7 @@ from connectors.base import (
 )
 from connectors.mt5_connector import MT5Connector
 from risk.guard import RiskGuard
-from risk.models import AccountRiskSnapshot, RiskConfig
+from risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
 from risk.persistence import RiskPersistence
 
 
@@ -83,6 +83,143 @@ def test_unsynced_empty_history_does_not_advance_persistence_watermark(tmp_path)
 
     assert snapshot.history_synced is False
     assert store.get_history_watermark_msc(account_key, magic) == previous_watermark
+    store.close()
+
+
+def test_partial_history_missing_accepted_ticket_blocks_and_preserves_watermark(
+    tmp_path,
+):
+    store = RiskPersistence(tmp_path / "risk.sqlite3")
+    account_key = "demo:123"
+    magic = 12345
+    now = datetime(2026, 12, 17, 4, tzinfo=timezone.utc)
+    store.sync_equity(account_key, magic, 1000.0, 0.0, now)
+    store.sync_closed_positions(account_key, magic, [], now)
+    previous_watermark = store.get_history_watermark_msc(account_key, magic)
+
+    prior_intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=100.0,
+        stop_loss=99.0,
+        strategy_name="history_reconciliation_test",
+    )
+    prior_decision_id = store.record_decision(
+        account_key,
+        magic,
+        prior_intent,
+        RiskDecision(
+            allowed=True,
+            lot=0.01,
+            reason="allowed",
+            evaluated_at_utc=now,
+        ),
+        RiskConfig(),
+    )
+    store.record_execution_event(
+        prior_decision_id,
+        "accepted",
+        ticket=999,
+        message="Prior-version accepted execution.",
+    )
+
+    guard = RiskGuard(
+        config=RiskConfig(block_when_history_unsynced=False),
+        persistence=store,
+        account_key=account_key,
+        magic=magic,
+    )
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(
+            closed_positions=[
+                ClosedPositionSummary(
+                    position_id=1,
+                    symbol="XAUUSD.f",
+                    magic=magic,
+                    net_pnl=-1.0,
+                    close_time_msc=_to_msc(
+                        datetime(2026, 12, 17, 1, tzinfo=timezone.utc)
+                    ),
+                )
+            ]
+        ),
+        magic=magic,
+        symbol="XAUUSD.f",
+        now_utc=now + timedelta(minutes=1),
+    )
+    decision = guard.evaluate_trade(
+        intent=prior_intent,
+        symbol_info=_make_symbol_info(),
+        snapshot=snapshot,
+    )
+
+    assert snapshot.history_synced is False
+    assert snapshot.note is not None and "999" in snapshot.note
+    assert store.get_history_watermark_msc(account_key, magic) == previous_watermark
+    assert decision.allowed is False
+    assert "chưa đồng bộ" in decision.reason.lower()
+    store.close()
+
+
+@pytest.mark.parametrize("snapshot_symbol", ["XAUUSD.f", None])
+def test_partial_history_missing_persisted_position_blocks_and_preserves_watermark(
+    tmp_path,
+    snapshot_symbol: Optional[str],
+):
+    store = RiskPersistence(tmp_path / "risk.sqlite3")
+    account_key = "demo:123"
+    magic = 12345
+    now = datetime(2026, 12, 17, 4, tzinfo=timezone.utc)
+    store.sync_equity(account_key, magic, 1000.0, 0.0, now)
+    persisted_close = ClosedPositionSummary(
+        position_id=99,
+        symbol="XAUUSD.f",
+        magic=magic,
+        net_pnl=-1.0,
+        close_time_msc=_to_msc(datetime(2026, 12, 17, 3, tzinfo=timezone.utc)),
+    )
+    store.sync_closed_positions(account_key, magic, [persisted_close], now)
+    previous_watermark = store.get_history_watermark_msc(account_key, magic)
+    guard = RiskGuard(
+        config=RiskConfig(block_when_history_unsynced=False),
+        persistence=store,
+        account_key=account_key,
+        magic=magic,
+    )
+
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(
+            closed_positions=[
+                ClosedPositionSummary(
+                    position_id=1,
+                    symbol="XAUUSD.f",
+                    magic=magic,
+                    net_pnl=-0.5,
+                    close_time_msc=_to_msc(
+                        datetime(2026, 12, 17, 1, tzinfo=timezone.utc)
+                    ),
+                )
+            ]
+        ),
+        magic=magic,
+        symbol=snapshot_symbol,
+        now_utc=now + timedelta(minutes=1),
+    )
+    decision = guard.evaluate_trade(
+        intent=TradeIntent(
+            symbol="XAUUSD.f",
+            side=OrderSide.BUY,
+            entry_price=100.0,
+            stop_loss=99.0,
+        ),
+        symbol_info=_make_symbol_info(),
+        snapshot=snapshot,
+    )
+
+    assert snapshot.history_synced is False
+    assert snapshot.note is not None and "99" in snapshot.note
+    assert store.get_history_watermark_msc(account_key, magic) == previous_watermark
+    assert decision.allowed is False
     store.close()
 
 

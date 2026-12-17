@@ -20,8 +20,8 @@ from connectors.base import (
     SymbolInfo,
     TradeIntent,
 )
-from main import run_once
-from risk.models import AccountRiskSnapshot, RiskConfig
+from main import run_once, run_sync_only
+from risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
 from risk.persistence import RiskPersistence
 from risk.guard import RiskGuard
 
@@ -234,6 +234,56 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
     assert accepted_event == ("accepted", 7654321, 10009, 100.0)
 
 
+def test_legacy_accepted_event_blocks_duplicate_order_submission(tmp_path):
+    database_path = tmp_path / "risk.sqlite3"
+    store = RiskPersistence(database_path)
+    now = datetime.now(timezone.utc)
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=100.0,
+        stop_loss=99.0,
+        strategy_name="legacy_accepted_test",
+    )
+    decision = RiskDecision(
+        allowed=True,
+        lot=0.01,
+        reason="",
+        evaluated_at_utc=now,
+    )
+    config = RiskConfig()
+    accepted_decision_id = store.record_decision(
+        "demo:123", 12345, intent, decision, config
+    )
+    store.record_execution_event(
+        accepted_decision_id,
+        "accepted",
+        ticket=7654321,
+        retcode=10009,
+        fill_price=100.0,
+        message="Accepted by an earlier application version.",
+    )
+    retry_decision_id = store.record_decision(
+        "demo:123", 12345, intent, decision, config
+    )
+    store.close()
+
+    restarted_store = RiskPersistence(database_path)
+    assert restarted_store.start_order_submission_if_clear(
+        "demo:123",
+        12345,
+        "XAUUSD.f",
+        retry_decision_id,
+        "Retry after restart.",
+    ) is False
+    statuses = restarted_store._connection.execute(
+        "SELECT status FROM execution_events ORDER BY event_id"
+    ).fetchall()
+    restarted_store.close()
+
+    assert [row["status"] for row in statuses] == ["accepted"]
+
+
 def test_legacy_account_state_is_imported_only_once(tmp_path):
     legacy_path = tmp_path / "runtime_state.json"
     legacy_path.write_text(
@@ -325,6 +375,63 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
 
     assert decision == (1,)
     assert execution == ("dry_run",)
+    connector.send_market_order.assert_not_called()
+
+
+def test_sync_only_loop_updates_risk_state_without_sending_orders(tmp_path):
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password=None,
+        mt5_server="demo",
+        mt5_path=None,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    closed_at = datetime.now(timezone.utc)
+    closed = ClosedPositionSummary(
+        position_id=7654321,
+        symbol="XAUUSD.f",
+        magic=12345,
+        net_pnl=-1.25,
+        close_time_msc=int(closed_at.timestamp() * 1000),
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 998.75)
+    connector.get_free_margin.return_value = 900.0
+    connector.get_open_positions.return_value = []
+    connector.get_closed_positions_by_magic.return_value = [closed]
+    connector.get_account_trading_info.return_value = AccountTradingInfo(
+        login=123,
+        server="demo",
+        trade_mode=AccountTradeMode.DEMO,
+    )
+
+    persistence = RiskPersistence(tmp_path / "risk.sqlite3")
+    guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=persistence,
+        account_key="demo:123",
+        magic=12345,
+    )
+    run_sync_only(
+        settings=settings,
+        connector=connector,
+        guard=guard,
+        logger=logging.getLogger("test-sync-only"),
+        poll_seconds=0,
+        max_cycles=2,
+    )
+
+    with sqlite3.connect(tmp_path / "risk.sqlite3") as connection:
+        rows = connection.execute(
+            "SELECT position_id, net_pnl FROM closed_positions"
+        ).fetchall()
+    persistence.close()
+
+    assert connector.get_account_trading_info.call_count == 2
+    assert connector.get_closed_positions_by_magic.call_count == 2
+    assert rows == [(7654321, -1.25)]
     connector.send_market_order.assert_not_called()
 
 
@@ -681,6 +788,9 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
         events = connection.execute(
             "SELECT status FROM execution_events ORDER BY event_id"
         ).fetchall()
-    assert events == [(status,) for status in expected_events] + [
-        ("duplicate_guard_blocked",)
-    ]
+        latest_decision = connection.execute(
+            "SELECT allowed, reason FROM risk_decisions ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    assert events == [(status,) for status in expected_events]
+    assert latest_decision[0] == 0
+    assert "lịch sử" in latest_decision[1].lower()

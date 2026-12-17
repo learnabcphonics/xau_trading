@@ -177,8 +177,35 @@ class RiskGuard:
             to_utc=upper_bound_utc,
             symbol=None,
         )
-        history_synced = not (
-            len(magic_closed_positions) == 0 and expect_closed_positions
+        unreconciled_tickets: list[Optional[int]] = []
+        missing_persisted_positions: set[int] = set()
+        if self.persistence is not None:
+            open_position_ids = {
+                position_id
+                for position in magic_open_positions
+                for position_id in (position.ticket, position.position_id)
+            }
+            history_position_ids = {
+                item.position_id for item in magic_closed_positions
+            }
+            unreconciled_tickets = self.persistence.get_unreconciled_execution_tickets(
+                account_key=self.account_key,
+                magic=magic,
+                symbol=symbol,
+                open_position_ids=open_position_ids,
+                history_position_ids=history_position_ids,
+            )
+            expected_persisted_ids = self.persistence.get_closed_position_ids_in_window(
+                account_key=self.account_key,
+                magic=magic,
+                from_utc=query_start_utc,
+                to_utc=upper_bound_utc,
+            )
+            missing_persisted_positions = expected_persisted_ids - history_position_ids
+        history_synced = (
+            not (len(magic_closed_positions) == 0 and expect_closed_positions)
+            and not unreconciled_tickets
+            and not missing_persisted_positions
         )
 
         if self.persistence is not None:
@@ -213,7 +240,18 @@ class RiskGuard:
         unrealized_pnl = round(float(equity) - float(balance), 4)
 
         note: Optional[str] = None
-        if not history_synced:
+        if missing_persisted_positions:
+            position_text = ", ".join(
+                str(position_id) for position_id in sorted(missing_persisted_positions)
+            )
+            note = f"MT5 history thiếu các vị thế đã lưu trong DB: {position_text}."
+        elif unreconciled_tickets:
+            ticket_text = ", ".join(
+                "unknown" if ticket is None else str(ticket)
+                for ticket in unreconciled_tickets
+            )
+            note = f"History chưa đối soát các ticket execution đã lưu: {ticket_text}."
+        elif not history_synced:
             note = "Chưa thấy deal đóng trong cache lịch sử MT5 tại thời điểm quét."
 
         return AccountRiskSnapshot(
@@ -264,7 +302,7 @@ class RiskGuard:
         now_dt = ensure_utc(snapshot.evaluated_at_utc)
         target_symbol = intent.symbol or symbol_info.symbol
 
-        if not snapshot.history_synced and self.config.block_when_history_unsynced:
+        if not snapshot.history_synced:
             return RiskDecision(
                 allowed=False,
                 lot=0.0,

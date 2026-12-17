@@ -239,6 +239,70 @@ class RiskPersistence:
             return None
         return int(row["history_watermark_msc"])
 
+    def get_unreconciled_execution_tickets(
+        self,
+        account_key: str,
+        magic: int,
+        symbol: Optional[str],
+        open_position_ids: set[int],
+        history_position_ids: set[int],
+    ) -> list[Optional[int]]:
+        rows = self._connection.execute(
+            """
+            SELECT event.ticket
+            FROM risk_decisions AS decision
+            JOIN execution_events AS event
+                ON event.decision_id = decision.decision_id
+            WHERE decision.account_key=? AND decision.magic=?
+                AND (? IS NULL OR decision.symbol=?)
+                AND event.status IN (
+                    'dispatch_started', 'accepted', 'broker_accepted',
+                    'execution_unknown', 'position_confirmed'
+                )
+                AND event.event_id = (
+                    SELECT MAX(latest.event_id)
+                    FROM execution_events AS latest
+                    WHERE latest.decision_id = event.decision_id
+                )
+            """,
+            (account_key, int(magic), symbol, symbol),
+        ).fetchall()
+        persisted_rows = self._connection.execute(
+            """
+            SELECT position_id FROM closed_positions
+            WHERE account_key=? AND magic=?
+            """,
+            (account_key, int(magic)),
+        ).fetchall()
+        known_ids = (
+            open_position_ids
+            | history_position_ids
+            | {int(row["position_id"]) for row in persisted_rows}
+        )
+        return [
+            None if row["ticket"] is None else int(row["ticket"])
+            for row in rows
+            if row["ticket"] is None or int(row["ticket"]) not in known_ids
+        ]
+
+    def get_closed_position_ids_in_window(
+        self,
+        account_key: str,
+        magic: int,
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> set[int]:
+        from_msc = int(ensure_utc(from_utc).timestamp() * 1000)
+        to_msc = int(ensure_utc(to_utc).timestamp() * 1000)
+        rows = self._connection.execute(
+            """
+            SELECT position_id FROM closed_positions
+            WHERE account_key=? AND magic=? AND close_time_msc BETWEEN ? AND ?
+            """,
+            (account_key, int(magic), from_msc, to_msc),
+        ).fetchall()
+        return {int(row["position_id"]) for row in rows}
+
     def sync_closed_positions(
         self,
         account_key: str,
@@ -410,7 +474,8 @@ class RiskPersistence:
                     ON event.decision_id = decision.decision_id
                 WHERE decision.account_key=? AND decision.magic=? AND decision.symbol=?
                     AND event.status IN (
-                        'dispatch_started', 'broker_accepted', 'execution_unknown'
+                        'dispatch_started', 'accepted', 'broker_accepted',
+                        'execution_unknown'
                     )
                     AND event.event_id = (
                         SELECT MAX(latest.event_id)

@@ -262,14 +262,69 @@ def run_once(
     logger.info("OrderExecutionResult: %s", result)
 
 
+def run_sync_only(
+    settings: AppSettings,
+    connector: MT5Connector,
+    guard: RiskGuard,
+    logger: logging.Logger,
+    poll_seconds: float = 15.0,
+    max_cycles: Optional[int] = 1,
+) -> None:
+    if poll_seconds < 0:
+        raise ValueError("poll_seconds không được âm.")
+    if max_cycles is not None and max_cycles < 1:
+        raise ValueError("max_cycles phải lớn hơn 0 hoặc là None.")
+
+    cycle = 0
+    while max_cycles is None or cycle < max_cycles:
+        cycle += 1
+        account_block_reason = _account_order_block_reason(settings, connector)
+        if account_block_reason is not None:
+            raise RuntimeError(
+                f"Sync-only dừng vì không xác minh được tài khoản: {account_block_reason}"
+            )
+
+        snapshot = guard.build_snapshot(
+            connector=connector,
+            magic=settings.magic_number,
+            symbol=settings.symbol,
+            expect_closed_positions=guard.config.block_when_history_unsynced,
+            symbol_info_resolver=connector.get_symbol_info,
+        )
+        if snapshot.history_synced:
+            logger.info(
+                "SYNC-ONLY cycle=%d history_synced=true closed=%d realized_pnl=%.2f "
+                "consecutive_losses=%d",
+                cycle,
+                snapshot.closed_positions_count,
+                snapshot.realized_pnl,
+                snapshot.consecutive_losses,
+            )
+        else:
+            logger.warning(
+                "SYNC-ONLY cycle=%d history_synced=false; watermark được giữ nguyên. %s",
+                cycle,
+                snapshot.note or "",
+            )
+
+        if max_cycles is None or cycle < max_cycles:
+            time.sleep(poll_seconds)
+
+
 def main(
     poll_seconds: int = 5,
-    max_cycles: int = 1,
+    max_cycles: Optional[int] = 1,
     dry_run: bool = True,
     side: OrderSide = OrderSide.BUY,
     sl_price_distance: float = 2.0,
     tp_price_distance: Optional[float] = 4.0,
+    sync_only: bool = False,
 ) -> None:
+    if max_cycles is not None and max_cycles < 1:
+        raise ValueError("max_cycles phải lớn hơn 0 hoặc là None.")
+    if max_cycles is None and not sync_only:
+        raise ValueError("max_cycles=None chỉ được dùng với sync_only=True.")
+
     logger = setup_logger("logs")
     settings = AppSettings.from_env()
 
@@ -281,7 +336,12 @@ def main(
         allow_live_trading=settings.allow_live_trading,
         history_reference_symbol=settings.symbol,
     )
-    logger.info("Khởi động xau_trading (dry_run=%s, max_cycles=%d)", dry_run, max_cycles)
+    logger.info(
+        "Khởi động xau_trading (sync_only=%s, dry_run=%s, max_cycles=%s)",
+        sync_only,
+        dry_run,
+        max_cycles if max_cycles is not None else "unbounded",
+    )
     if not connector.connect():
         logger.error("Không thể kết nối tới MetaTrader 5.")
         return
@@ -301,21 +361,32 @@ def main(
             magic=settings.magic_number,
             margin_calculator=connector.calculate_required_margin,
         )
-        for cycle in range(1, max_cycles + 1):
-            logger.info("--- Bắt đầu chu kỳ %d/%d ---", cycle, max_cycles)
-            run_once(
+        if sync_only:
+            logger.info("SYNC-ONLY: chỉ đồng bộ history/risk state; không gửi lệnh.")
+            run_sync_only(
                 settings=settings,
                 connector=connector,
                 guard=guard,
-                persistence=persistence,
                 logger=logger,
-                dry_run=dry_run,
-                side=side,
-                sl_price_distance=sl_price_distance,
-                tp_price_distance=tp_price_distance,
+                poll_seconds=poll_seconds,
+                max_cycles=max_cycles,
             )
-            if cycle < max_cycles:
-                time.sleep(poll_seconds)
+        elif max_cycles is not None:
+            for cycle in range(1, max_cycles + 1):
+                logger.info("--- Bắt đầu chu kỳ %d/%d ---", cycle, max_cycles)
+                run_once(
+                    settings=settings,
+                    connector=connector,
+                    guard=guard,
+                    persistence=persistence,
+                    logger=logger,
+                    dry_run=dry_run,
+                    side=side,
+                    sl_price_distance=sl_price_distance,
+                    tp_price_distance=tp_price_distance,
+                )
+                if cycle < max_cycles:
+                    time.sleep(poll_seconds)
     finally:
         try:
             connector.shutdown()
