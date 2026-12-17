@@ -253,9 +253,13 @@ class RiskPersistence:
             for position in closed_positions:
                 connection.execute(
                     """
-                    INSERT OR IGNORE INTO closed_positions (
+                    INSERT INTO closed_positions (
                         account_key, magic, position_id, symbol, net_pnl, close_time_msc
                     ) VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(account_key, magic, position_id) DO UPDATE SET
+                        symbol=excluded.symbol,
+                        net_pnl=excluded.net_pnl,
+                        close_time_msc=excluded.close_time_msc
                     """,
                     (
                         account_key,

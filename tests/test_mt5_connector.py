@@ -40,6 +40,7 @@ class _DummySymbolInfo:
 class _DummyTick:
     bid: float = 3680.00
     ask: float = 3680.47
+    time_msc: int = 0
 
 
 @dataclass
@@ -106,6 +107,8 @@ class _FakeMT5Module:
         self.account = _DummyAccount()
         self.margin_result: float | None = 250.0
         self.margin_calculations: list[tuple[int, str, float, float]] = []
+        self.history_query_ranges: list[tuple[datetime, datetime]] = []
+        self.tick_time_msc = 0
 
     def initialize(self, **kwargs: Any) -> bool:
         self.connected = True
@@ -130,7 +133,7 @@ class _FakeMT5Module:
         return _DummySymbolInfo()
 
     def symbol_info_tick(self, symbol: str) -> _DummyTick:
-        return _DummyTick()
+        return _DummyTick(time_msc=self.tick_time_msc)
 
     def positions_get(
         self,
@@ -149,6 +152,7 @@ class _FakeMT5Module:
         date_from: datetime,
         date_to: datetime,
     ) -> list[_DummyDeal]:
+        self.history_query_ranges.append((date_from, date_to))
         return list(self.deals)
 
     def order_calc_margin(
@@ -392,6 +396,68 @@ def test_get_closed_positions_by_magic_groups_partial_exits(fake_mt5: _FakeMT5Mo
     assert len(closed) == 1
     assert closed[0].position_id == 7001
     assert closed[0].net_pnl == -4.12
+
+
+def test_closed_history_uses_server_clock_and_normalizes_close_time(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    now = datetime.now(timezone.utc)
+    offset = timedelta(hours=2)
+    fake_mt5.tick_time_msc = int((now + offset).timestamp() * 1000)
+    close_time_msc = int((now - timedelta(minutes=5) + offset).timestamp() * 1000)
+    fake_mt5.deals = [
+        _DummyDeal(
+            1,
+            7001,
+            "XAUUSD.f",
+            202612,
+            1,
+            -1.0,
+            0.0,
+            0.0,
+            close_time_msc,
+        )
+    ]
+    conn = MT5Connector(history_reference_symbol="XAUUSD.f")
+    conn.connect()
+
+    closed = conn.get_closed_positions_by_magic(
+        magic=202612,
+        from_utc=now - timedelta(hours=1),
+        to_utc=now + timedelta(minutes=5),
+    )
+
+    query_start, query_end = fake_mt5.history_query_ranges[0]
+    assert abs(
+        query_start.timestamp() - (now - timedelta(hours=1) + offset).timestamp()
+    ) < 0.1
+    assert abs(
+        query_end.timestamp() - (now + timedelta(minutes=5) + offset).timestamp()
+    ) < 0.1
+    assert len(closed) == 1
+    assert closed[0].close_time_msc == pytest.approx(
+        int((now - timedelta(minutes=5)).timestamp() * 1000),
+        abs=1000,
+    )
+    conn.shutdown()
+
+
+def test_closed_history_fails_closed_when_reference_tick_offset_is_unreliable(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.tick_time_msc = int(
+        (datetime.now(timezone.utc) - timedelta(minutes=8)).timestamp() * 1000
+    )
+    conn = MT5Connector(history_reference_symbol="XAUUSD.f")
+    conn.connect()
+
+    with pytest.raises(RuntimeError, match="độ lệch giờ server đáng tin cậy"):
+        conn.get_closed_positions_by_magic(
+            magic=202612,
+            from_utc=datetime.now(timezone.utc) - timedelta(days=1),
+        )
+    assert fake_mt5.history_query_ranges == []
+    conn.shutdown()
 
 
 def test_get_closed_positions_by_magic_raises_when_history_query_fails(

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from math import isfinite
 from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
@@ -38,12 +38,14 @@ class MT5Connector(BaseBrokerConnector):
         server: Optional[str] = None,
         path: Optional[str] = None,
         allow_live_trading: bool = False,
+        history_reference_symbol: Optional[str] = None,
     ) -> None:
         self.login = login
         self.password = password
         self.server = server
         self.path = path
         self.allow_live_trading = allow_live_trading
+        self.history_reference_symbol = history_reference_symbol
         self._connected = False
 
     def connect(self) -> bool:
@@ -522,13 +524,14 @@ class MT5Connector(BaseBrokerConnector):
         if not self.is_connected():
             raise RuntimeError("MT5 chưa kết nối.")
 
-        # Chuẩn hóa mốc thời gian về aware UTC thông qua time_service
-        start_dt = ensure_utc(from_utc)
-        end_dt = (
+        history_offset = self._history_time_offset()
+        start_dt = ensure_utc(from_utc) + history_offset
+        end_utc = (
             ensure_utc(to_utc)
             if to_utc is not None
             else ensure_utc(datetime.now(timezone.utc))
         )
+        end_dt = end_utc + history_offset
 
         deals = mt5.history_deals_get(start_dt, end_dt)  # type: ignore[attr-defined]
         if deals is None:
@@ -576,6 +579,7 @@ class MT5Connector(BaseBrokerConnector):
                 + float(getattr(d, "commission", 0.0) or 0.0)
             )
             time_msc = int(getattr(d, "time_msc", int(getattr(d, "time", 0)) * 1000))
+            time_msc -= int(history_offset.total_seconds() * 1000)
 
             if pos_id not in grouped:
                 grouped[pos_id] = _GroupedPos(
@@ -603,3 +607,29 @@ class MT5Connector(BaseBrokerConnector):
         ]
         summaries.sort(key=lambda x: x.close_time_msc)
         return summaries
+
+    def _history_time_offset(self) -> timedelta:
+        if self.history_reference_symbol is None:
+            return timedelta(0)
+
+        tick = mt5.symbol_info_tick(self.history_reference_symbol)  # type: ignore[attr-defined]
+        tick_time_msc = int(getattr(tick, "time_msc", 0) or 0) if tick is not None else 0
+        if tick_time_msc <= 0:
+            raise RuntimeError(
+                f"Không xác định được giờ server MT5 từ tick '{self.history_reference_symbol}'."
+            )
+
+        now_msc = int(datetime.now(timezone.utc).timestamp() * 1000)
+        raw_offset_msc = tick_time_msc - now_msc
+        offset_quantum_msc = 15 * 60 * 1000
+        offset_msc = round(raw_offset_msc / offset_quantum_msc) * offset_quantum_msc
+        max_offset_msc = 14 * 60 * 60 * 1000
+        if abs(offset_msc) > max_offset_msc:
+            raise RuntimeError("Độ lệch giờ server MT5 nằm ngoài phạm vi hợp lệ.")
+
+        tick_age_msc = now_msc + offset_msc - tick_time_msc
+        if abs(tick_age_msc) > 5 * 60 * 1000:
+            raise RuntimeError(
+                f"Không xác định được độ lệch giờ server đáng tin cậy từ tick '{self.history_reference_symbol}'."
+            )
+        return timedelta(milliseconds=offset_msc)

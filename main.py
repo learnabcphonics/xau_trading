@@ -279,6 +279,7 @@ def main(
         server=settings.mt5_server,
         path=settings.mt5_path,
         allow_live_trading=settings.allow_live_trading,
+        history_reference_symbol=settings.symbol,
     )
     logger.info("Khởi động xau_trading (dry_run=%s, max_cycles=%d)", dry_run, max_cycles)
     if not connector.connect():

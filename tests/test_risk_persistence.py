@@ -92,6 +92,40 @@ def test_persistent_loss_streak_survives_restart_and_resets_on_non_loss(tmp_path
     restarted_store.close()
 
 
+def test_history_sync_reconciles_existing_position_values(tmp_path):
+    store = RiskPersistence(tmp_path / "risk.sqlite3")
+    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
+    store.sync_equity("demo:123", 12345, 1000.0, 0.0, now)
+    store.sync_closed_positions(
+        "demo:123",
+        12345,
+        [_closed_position(1, -2.0, 1)],
+        now,
+    )
+
+    corrected = ClosedPositionSummary(
+        position_id=1,
+        symbol="XAUUSD.f",
+        magic=12345,
+        net_pnl=-3.0,
+        close_time_msc=int(datetime(2026, 12, 17, 1, 5, tzinfo=timezone.utc).timestamp() * 1000),
+    )
+    store.sync_closed_positions("demo:123", 12345, [corrected], now)
+
+    row = store._connection.execute(
+        """
+        SELECT symbol, net_pnl, close_time_msc
+        FROM closed_positions
+        WHERE account_key=? AND magic=? AND position_id=?
+        """,
+        ("demo:123", 12345, 1),
+    ).fetchone()
+    assert row["symbol"] == "XAUUSD.f"
+    assert row["net_pnl"] == pytest.approx(-3.0)
+    assert row["close_time_msc"] == corrected.close_time_msc
+    store.close()
+
+
 def test_risk_guard_persists_decision_and_execution_event(tmp_path):
     store = RiskPersistence(tmp_path / "risk.sqlite3")
     config = RiskConfig()
