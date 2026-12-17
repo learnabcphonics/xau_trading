@@ -15,6 +15,7 @@ import connectors.mt5_connector as mt5_connector_module
 class _DummyAccount:
     balance: float = 1000.0
     equity: float = 995.88
+    margin_free: float | None = 900.0
 
 
 @dataclass
@@ -96,6 +97,9 @@ class _FakeMT5Module:
         self.positions: list[_DummyPosition] = []
         self.deals: list[_DummyDeal] = []
         self.fail_first_fill = False
+        self.account = _DummyAccount()
+        self.margin_result: float | None = 250.0
+        self.margin_calculations: list[tuple[int, str, float, float]] = []
 
     def initialize(self, **kwargs: Any) -> bool:
         self.connected = True
@@ -111,7 +115,7 @@ class _FakeMT5Module:
         return (0, "No error")
 
     def account_info(self) -> _DummyAccount:
-        return _DummyAccount()
+        return self.account
 
     def symbol_select(self, symbol: str, enable: bool) -> bool:
         return True
@@ -140,6 +144,16 @@ class _FakeMT5Module:
         date_to: datetime,
     ) -> list[_DummyDeal]:
         return list(self.deals)
+
+    def order_calc_margin(
+        self,
+        order_type: int,
+        symbol: str,
+        volume: float,
+        price: float,
+    ) -> float | None:
+        self.margin_calculations.append((order_type, symbol, volume, price))
+        return self.margin_result
 
     def order_send(self, request: dict[str, Any]) -> _DummyOrderResult:
         self.sent_requests.append(dict(request))
@@ -175,6 +189,7 @@ def fake_mt5(monkeypatch: pytest.MonkeyPatch) -> _FakeMT5Module:
     mod.symbol_info_tick = fake.symbol_info_tick  # type: ignore[attr-defined]
     mod.positions_get = fake.positions_get  # type: ignore[attr-defined]
     mod.history_deals_get = fake.history_deals_get  # type: ignore[attr-defined]
+    mod.order_calc_margin = fake.order_calc_margin  # type: ignore[attr-defined]
     mod.order_send = fake.order_send  # type: ignore[attr-defined]
 
     monkeypatch.setattr(mt5_connector_module, "mt5", mod)
@@ -186,6 +201,7 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     assert conn.connect() is True
     assert conn.is_connected() is True
     assert conn.get_account_metrics() == (1000.0, 995.88)
+    assert conn.get_free_margin() == 900.0
 
     spec = conn.get_symbol_info("XAUUSD.f")
     assert spec.digits == 2
@@ -194,6 +210,56 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
 
     conn.shutdown()
     assert conn.is_connected() is False
+
+
+@pytest.mark.parametrize(
+    ("side", "expected_order_type"),
+    [(OrderSide.BUY, 0), (OrderSide.SELL, 1)],
+)
+def test_calculate_required_margin_uses_mt5_and_side(
+    fake_mt5: _FakeMT5Module,
+    side: OrderSide,
+    expected_order_type: int,
+) -> None:
+    conn = MT5Connector()
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=side,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    required_margin = conn.calculate_required_margin(intent, volume=0.25)
+
+    assert required_margin == 250.0
+    assert fake_mt5.margin_calculations == [
+        (expected_order_type, "XAUUSD.f", 0.25, 3680.47)
+    ]
+    assert fake_mt5.sent_requests == []
+    conn.shutdown()
+
+
+def test_margin_methods_fail_when_mt5_cannot_supply_required_values(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    conn = MT5Connector()
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    fake_mt5.account.margin_free = None
+    with pytest.raises(RuntimeError, match="free margin hợp lệ"):
+        conn.get_free_margin()
+
+    fake_mt5.margin_result = None
+    with pytest.raises(RuntimeError, match="không tính được margin"):
+        conn.calculate_required_margin(intent, volume=0.25)
+    conn.shutdown()
 
 
 def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Module) -> None:

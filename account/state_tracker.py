@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Optional
 
+from time_service import utc_date_key
+
 
 @dataclass
 class AccountState:
@@ -24,7 +26,7 @@ class AccountStateTracker:
 
     @staticmethod
     def _current_utc_date() -> str:
-        return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return utc_date_key(datetime.now(timezone.utc))
 
     def _load_or_init(self, today_utc: str, equity: float) -> AccountState:
         if self.path.exists():

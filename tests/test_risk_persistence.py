@@ -68,6 +68,7 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
         persistence=store,
         account_key="demo:123",
         magic=12345,
+        margin_calculator=lambda intent, lot: 1.0,
     )
     now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
     snapshot = AccountRiskSnapshot(
@@ -82,6 +83,7 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
         open_risk_pct=0.0,
         realized_pnl=0.0,
         unrealized_pnl=0.0,
+        day_start_equity=1000.0,
         consecutive_losses=config.max_consecutive_losses,
     )
     intent = TradeIntent(
@@ -209,6 +211,7 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
     connector.get_free_margin.return_value = 1000.0
+    connector.calculate_required_margin.return_value = 1.0
     connector.get_open_positions.return_value = []
     connector.get_closed_positions_by_magic.return_value = []
     connector.get_symbol_info.return_value = SymbolInfo(
@@ -231,6 +234,7 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
+        margin_calculator=connector.calculate_required_margin,
     )
 
     run_once(

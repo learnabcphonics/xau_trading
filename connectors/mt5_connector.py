@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from math import isfinite
 from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
 
@@ -73,6 +74,42 @@ class MT5Connector(BaseBrokerConnector):
         if acc is None:
             raise RuntimeError(f"Không đọc được account_info: {mt5.last_error()}")  # type: ignore[attr-defined]
         return float(acc.balance), float(acc.equity)
+
+    def get_free_margin(self) -> float:
+        if not self.is_connected():
+            raise RuntimeError("MT5 chưa kết nối.")
+        acc = mt5.account_info()  # type: ignore[attr-defined]
+        if acc is None:
+            raise RuntimeError(f"Không đọc được account_info: {mt5.last_error()}")  # type: ignore[attr-defined]
+        margin_free = getattr(acc, "margin_free", None)
+        if not isinstance(margin_free, (int, float)) or not isfinite(float(margin_free)):
+            raise RuntimeError("MT5 không trả về free margin hợp lệ trong account_info.")
+        return float(margin_free)
+
+    def calculate_required_margin(self, intent: TradeIntent, volume: float) -> float:
+        if not self.is_connected():
+            raise RuntimeError("MT5 chưa kết nối.")
+        if not isfinite(float(volume)) or float(volume) <= 0:
+            raise ValueError("Volume phải là số hữu hạn lớn hơn 0 để tính margin.")
+
+        order_type = (
+            mt5.ORDER_TYPE_BUY  # type: ignore[attr-defined]
+            if intent.side == OrderSide.BUY
+            else mt5.ORDER_TYPE_SELL  # type: ignore[attr-defined]
+        )
+        margin = mt5.order_calc_margin(  # type: ignore[attr-defined]
+            order_type,
+            intent.symbol,
+            float(volume),
+            float(intent.entry_price),
+        )
+        if margin is None:
+            raise RuntimeError(
+                f"MT5 không tính được margin cho {intent.symbol}: {mt5.last_error()}"  # type: ignore[attr-defined]
+            )
+        if not isinstance(margin, (int, float)) or not isfinite(float(margin)) or float(margin) <= 0:
+            raise RuntimeError(f"MT5 trả về margin không hợp lệ cho {intent.symbol}: {margin}")
+        return float(margin)
 
     def get_symbol_info(self, symbol: str) -> SymbolInfo:
         if not self.is_connected():

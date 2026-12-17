@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Callable, Optional, cast
+from math import isfinite
+from typing import Callable, Optional
 
 from connectors.base import (
     ClosedPositionSummary,
@@ -15,13 +16,12 @@ from connectors.mt5_connector import MT5Connector
 from risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
 from risk.persistence import RiskPersistence
 from risk.position_sizing import calc_position_size_strict, is_valid_stop_loss
-from time_service import ensure_utc, from_unix_millis_utc, history_window_utc
-
-
-def utc_day_start(dt_utc: datetime) -> datetime:
-    """Trả về mốc 00:00:00.000000 UTC của ngày chứa thời điểm dt_utc."""
-    normalized = ensure_utc(dt_utc)
-    return normalized.replace(hour=0, minute=0, second=0, microsecond=0)
+from time_service import (
+    ensure_utc,
+    from_unix_millis_utc,
+    history_window_utc,
+    utc_day_start,
+)
 
 
 def _close_time_to_utc(close_time_msc: int) -> Optional[datetime]:
@@ -75,27 +75,23 @@ def _estimate_new_trade_risk_money(
     return ticks * float(symbol_info.tick_value) * float(lot)
 
 
-def _estimate_required_margin(lot: float, symbol_info: SymbolInfo) -> float:
-    """Ước lượng ký quỹ cần thiết cho lệnh mới (nếu connector không có hàm tính ký quỹ riêng)."""
-    if lot <= 0:
-        return 0.0
-    margin_per_lot = getattr(symbol_info, "margin_initial", None)
-    if isinstance(margin_per_lot, (int, float)) and float(margin_per_lot) > 0:
-        return float(margin_per_lot) * float(lot)
-    return 0.0
+def _estimate_required_margin(
+    lot: float,
+    intent: TradeIntent,
+    margin_calculator: Optional[Callable[[TradeIntent, float], float]],
+) -> float:
+    """Tính margin lệnh qua connector; không cho phép bỏ qua khi thiếu kết quả."""
+    if margin_calculator is None:
+        raise RuntimeError("Chưa cấu hình bộ tính margin từ broker.")
+    required_margin = float(margin_calculator(intent, lot))
+    if not isfinite(required_margin) or required_margin <= 0:
+        raise RuntimeError("Broker không trả về margin cần thiết hợp lệ.")
+    return required_margin
 
 
-def _resolve_free_margin(connector: MT5Connector, fallback_equity: float) -> float:
-    """Lấy free margin an toàn từ connector (nếu có) với kiểu dữ liệu rõ ràng cho type checker."""
-    get_free_margin_fn = getattr(connector, "get_free_margin", None)
-    if callable(get_free_margin_fn):
-        raw_val = cast(Callable[[], object], get_free_margin_fn)()
-        if isinstance(raw_val, (int, float, str)):
-            try:
-                return float(raw_val)
-            except ValueError:
-                return float(fallback_equity)
-    return float(fallback_equity)
+def _resolve_free_margin(connector: MT5Connector) -> float:
+    """Lấy free margin thực từ broker; lỗi dữ liệu phải dừng đánh giá rủi ro."""
+    return connector.get_free_margin()
 
 
 class RiskGuard:
@@ -107,6 +103,7 @@ class RiskGuard:
         persistence: Optional[RiskPersistence] = None,
         account_key: str = "default",
         magic: int = 0,
+        margin_calculator: Optional[Callable[[TradeIntent, float], float]] = None,
     ) -> None:
         if config.max_drawdown_pct > 0 and persistence is None:
             raise ValueError("Persistent storage is required when max_drawdown_pct is enabled.")
@@ -114,6 +111,7 @@ class RiskGuard:
         self.persistence = persistence
         self.account_key = account_key
         self.magic = int(magic)
+        self.margin_calculator = margin_calculator
 
     def build_snapshot(
         self,
@@ -135,7 +133,7 @@ class RiskGuard:
         day_start = utc_day_start(eval_time)
 
         balance, equity = connector.get_account_metrics()
-        free_margin = _resolve_free_margin(connector, fallback_equity=float(equity))
+        free_margin = _resolve_free_margin(connector)
 
         magic_open_positions: list[OpenPositionInfo] = connector.get_open_positions(
             symbol=None,
@@ -430,11 +428,24 @@ class RiskGuard:
                     snapshot=snapshot,
                 )
 
-        required_margin = _estimate_required_margin(lot, symbol_info)
+        try:
+            required_margin = _estimate_required_margin(
+                lot,
+                intent,
+                self.margin_calculator,
+            )
+        except RuntimeError as error:
+            return RiskDecision(
+                allowed=False,
+                lot=0.0,
+                reason=f"Không thể xác minh margin cần thiết; chặn lệnh: {error}",
+                evaluated_at_utc=now_dt,
+                snapshot=snapshot,
+            )
         usable_free_margin = float(snapshot.free_margin) * (
             1.0 - max(0.0, min(95.0, float(self.config.min_free_margin_buffer_pct))) / 100.0
         )
-        if required_margin > 0 and required_margin > usable_free_margin:
+        if required_margin > usable_free_margin:
             return RiskDecision(
                 allowed=False,
                 lot=0.0,

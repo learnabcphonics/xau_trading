@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from connectors.base import ClosedPositionSummary, TradeIntent
 from risk.models import RiskConfig, RiskDecision
-from time_service import ensure_utc
+from time_service import ensure_utc, utc_date_key
 
 
 class RiskPersistence:
@@ -144,7 +144,7 @@ class RiskPersistence:
         values = (
             account_key,
             int(magic),
-            str(raw.get("utc_date", ensure_utc(now_utc).strftime("%Y-%m-%d"))),
+            str(raw.get("utc_date", utc_date_key(now_utc))),
             float(raw.get("day_start_equity", 0.0)),
             float(raw.get("peak_equity", 0.0)),
             max(0.0, float(raw.get("open_risk_pct", 0.0))),
@@ -177,8 +177,9 @@ class RiskPersistence:
         open_risk_pct: float,
         now_utc: datetime,
     ) -> tuple[float, float]:
+        """Sync equity and reset the daily baseline on the first sample of a UTC date."""
         evaluated_at = ensure_utc(now_utc)
-        utc_date = evaluated_at.strftime("%Y-%m-%d")
+        utc_date = utc_date_key(evaluated_at)
         with self._transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM risk_state WHERE account_key=? AND magic=?",
@@ -393,7 +394,7 @@ class RiskPersistence:
             return ensure_utc(value).isoformat()
         if isinstance(value, Enum):
             return value.value
-        if is_dataclass(value):
+        if is_dataclass(value) and not isinstance(value, type):
             return asdict(value)
         raise TypeError(f"Cannot serialize {type(value).__name__} to JSON.")
 

@@ -11,6 +11,17 @@ def ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(UTC)
 
 
+def utc_date_key(dt_utc: datetime) -> str:
+    """Trả về khóa ngày YYYY-MM-DD theo UTC."""
+    return ensure_utc(dt_utc).date().isoformat()
+
+
+def utc_day_start(dt_utc: datetime) -> datetime:
+    """Trả về thời điểm đầu ngày UTC chứa dt_utc."""
+    normalized = ensure_utc(dt_utc)
+    return normalized.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
 def from_unix_seconds_utc(ts: int | float) -> datetime:
     """Chuyển timestamp giây sang aware datetime UTC."""
     return datetime.fromtimestamp(float(ts), tz=UTC)

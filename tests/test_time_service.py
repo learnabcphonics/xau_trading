@@ -7,6 +7,8 @@ from time_service import (
     from_unix_seconds_utc,
     history_window_utc,
     server_to_utc,
+    utc_date_key,
+    utc_day_start,
     utc_to_server,
 )
 
@@ -28,6 +30,14 @@ def test_ensure_utc_does_not_mutate_input():
     assert result.tzinfo == UTC
     assert naive == snapshot
     assert naive.tzinfo is None
+
+
+def test_utc_date_helpers_normalize_offset_before_calculating_date():
+    vn_tz = timezone(timedelta(hours=7))
+    local_dt = datetime(2026, 12, 18, 1, 30, tzinfo=vn_tz)
+
+    assert utc_date_key(local_dt) == "2026-12-17"
+    assert utc_day_start(local_dt) == datetime(2026, 12, 17, tzinfo=UTC)
 
 
 def test_unix_timestamps_to_utc():

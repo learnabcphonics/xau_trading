@@ -200,6 +200,7 @@ def main(
             persistence=persistence,
             account_key=account_key,
             magic=settings.magic_number,
+            margin_calculator=connector.calculate_required_margin,
         )
         for cycle in range(1, max_cycles + 1):
             logger.info("--- Bắt đầu chu kỳ %d/%d ---", cycle, max_cycles)
