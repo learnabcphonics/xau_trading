@@ -6,7 +6,7 @@ import time
 from typing import Optional
 
 from config.settings import AppSettings
-from connectors.base import OrderSide, SymbolInfo, TradeIntent
+from connectors.base import AccountTradeMode, OrderSide, SymbolInfo, TradeIntent
 from connectors.mt5_connector import MT5Connector
 from risk.guard import RiskGuard
 from risk.persistence import RiskPersistence
@@ -62,6 +62,28 @@ def build_test_intent(
     )
 
 
+def _account_order_block_reason(settings: AppSettings, connector: MT5Connector) -> Optional[str]:
+    if settings.mt5_login is None or settings.mt5_server is None:
+        return "MT5_LOGIN và MT5_SERVER phải được cấu hình để xác minh tài khoản trước khi gửi lệnh."
+
+    try:
+        account = connector.get_account_trading_info()
+    except RuntimeError as error:
+        return f"Không xác minh được tài khoản MT5; chặn gửi lệnh: {error}"
+
+    if account.login != settings.mt5_login:
+        return "MT5 login không khớp cấu hình; chặn gửi lệnh."
+    if account.server.casefold() != settings.mt5_server.casefold():
+        return "MT5 server không khớp cấu hình; chặn gửi lệnh."
+    if account.trade_mode == AccountTradeMode.DEMO:
+        return None
+    if account.trade_mode == AccountTradeMode.REAL and settings.allow_live_trading:
+        return None
+    if account.trade_mode == AccountTradeMode.REAL:
+        return "Tài khoản live bị chặn; cần bật ALLOW_LIVE_TRADING=true để cho phép."
+    return f"Loại tài khoản MT5 không được hỗ trợ ({account.trade_mode.value}); chặn gửi lệnh."
+
+
 def run_once(
     settings: AppSettings,
     connector: MT5Connector,
@@ -93,6 +115,7 @@ def run_once(
         connector=connector,
         magic=settings.magic_number,
         symbol=settings.symbol,
+        expect_closed_positions=guard.config.block_when_history_unsynced,
         symbol_info_resolver=connector.get_symbol_info,
     )
     decision = guard.evaluate_trade(
@@ -137,14 +160,36 @@ def run_once(
         )
         return
 
-    logger.info(
-        f"[LIVE-DEMO] Đang gửi lệnh thật: symbol={intent.symbol} side={intent.side.value} "
-        f"lot={decision.lot:.2f} sl={sl_str} tp={tp_str} magic={settings.magic_number}"
-    )
-    persistence.record_execution_event(
+    account_block_reason = _account_order_block_reason(settings, connector)
+    if account_block_reason is not None:
+        logger.error("%s", account_block_reason)
+        persistence.record_execution_event(
+            decision.decision_id,
+            "account_guard_blocked",
+            message=account_block_reason,
+        )
+        return
+
+    account_key = f"{settings.mt5_server}:{settings.mt5_login}"
+    if not persistence.start_order_submission_if_clear(
+        account_key,
+        settings.magic_number,
+        intent.symbol,
         decision.decision_id,
-        "dispatch_started",
-        message="Bắt đầu gửi lệnh tới MT5.",
+        "Bắt đầu gửi lệnh tới MT5.",
+    ):
+        reason = "Có lần gửi lệnh trước chưa xác minh kết quả; chặn gửi lặp để cần đối soát."
+        logger.error("%s", reason)
+        persistence.record_execution_event(
+            decision.decision_id,
+            "duplicate_guard_blocked",
+            message=reason,
+        )
+        return
+
+    logger.info(
+        f"[ORDER-SUBMISSION] Đang gửi lệnh: symbol={intent.symbol} side={intent.side.value} "
+        f"lot={decision.lot:.2f} sl={sl_str} tp={tp_str} magic={settings.magic_number}"
     )
     result = connector.send_market_order(
         intent=intent,
@@ -154,15 +199,67 @@ def run_once(
         comment="xau_demo_test",
         digits_override=active_digits,
     )
-    logger.info("OrderExecutionResult: %s", result)
+    if not result.success:
+        status = "execution_unknown" if result.retcode == -2 else "rejected"
+        persistence.record_execution_event(
+            decision.decision_id,
+            status,
+            ticket=result.ticket,
+            retcode=result.retcode,
+            fill_price=result.fill_price,
+            message=result.message,
+        )
+        logger.info("OrderExecutionResult: %s", result)
+        return
+
     persistence.record_execution_event(
         decision.decision_id,
-        "accepted" if result.success else "rejected",
+        "broker_accepted",
         ticket=result.ticket,
         retcode=result.retcode,
         fill_price=result.fill_price,
         message=result.message,
     )
+    try:
+        open_positions = connector.get_open_positions(
+            symbol=intent.symbol,
+            magic=settings.magic_number,
+        )
+    except RuntimeError as error:
+        reason = f"Broker đã chấp nhận nhưng không xác minh được vị thế; chặn gửi lặp: {error}"
+        persistence.record_execution_event(
+            decision.decision_id,
+            "execution_unknown",
+            ticket=result.ticket,
+            retcode=result.retcode,
+            fill_price=result.fill_price,
+            message=reason,
+        )
+        logger.error("%s", reason)
+        return
+
+    if len(open_positions) <= snapshot.symbol_open_positions_count:
+        reason = "Broker đã chấp nhận nhưng chưa xác nhận vị thế mới; chặn gửi lặp để cần đối soát."
+        persistence.record_execution_event(
+            decision.decision_id,
+            "execution_unknown",
+            ticket=result.ticket,
+            retcode=result.retcode,
+            fill_price=result.fill_price,
+            message=reason,
+        )
+        logger.error("%s", reason)
+        return
+
+    persistence.record_execution_event(
+        decision.decision_id,
+        "position_confirmed",
+        ticket=result.ticket,
+        retcode=result.retcode,
+        fill_price=result.fill_price,
+        message=result.message,
+    )
+    logger.info("OrderExecutionResult: %s", result)
 
 
 def main(
@@ -181,6 +278,7 @@ def main(
         password=settings.mt5_password,
         server=settings.mt5_server,
         path=settings.mt5_path,
+        allow_live_trading=settings.allow_live_trading,
     )
     logger.info("Khởi động xau_trading (dry_run=%s, max_cycles=%d)", dry_run, max_cycles)
     if not connector.connect():

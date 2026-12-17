@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from connectors import MT5Connector, OrderSide, TradeIntent
+from connectors import AccountTradeMode, MT5Connector, OrderSide, TradeIntent
 import connectors.mt5_connector as mt5_connector_module
 
 @dataclass
@@ -16,6 +16,9 @@ class _DummyAccount:
     balance: float = 1000.0
     equity: float = 995.88
     margin_free: float | None = 900.0
+    login: int = 123
+    server: str = "demo"
+    trade_mode: int = 0
 
 
 @dataclass
@@ -76,6 +79,9 @@ class _DummyOrderResult:
 
 
 class _FakeMT5Module:
+    ACCOUNT_TRADE_MODE_DEMO = 0
+    ACCOUNT_TRADE_MODE_CONTEST = 1
+    ACCOUNT_TRADE_MODE_REAL = 2
     TRADE_ACTION_DEAL = 1
     ORDER_TYPE_BUY = 0
     ORDER_TYPE_SELL = 1
@@ -202,6 +208,7 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     assert conn.is_connected() is True
     assert conn.get_account_metrics() == (1000.0, 995.88)
     assert conn.get_free_margin() == 900.0
+    assert conn.get_account_trading_info().trade_mode == AccountTradeMode.DEMO
 
     spec = conn.get_symbol_info("XAUUSD.f")
     assert spec.digits == 2
@@ -264,7 +271,7 @@ def test_margin_methods_fail_when_mt5_cannot_supply_required_values(
 
 def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Module) -> None:
     fake_mt5.fail_first_fill = True
-    conn = MT5Connector()
+    conn = MT5Connector(login=123, server="demo")
     conn.connect()
 
     # stops_level=10, point=0.01 -> min distance = 12 points = 0.12; sl=3680.45 quá gần ask=3680.47
@@ -281,6 +288,65 @@ def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Modul
     assert res.retcode == 10009
     assert len(fake_mt5.sent_requests) == 2
     assert float(fake_mt5.sent_requests[-1]["sl"]) <= 3680.35
+
+
+def test_send_market_order_blocks_real_account_without_opt_in(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.account.trade_mode = fake_mt5.ACCOUNT_TRADE_MODE_REAL
+    conn = MT5Connector(login=123, server="demo")
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    result = conn.send_market_order(intent=intent, lot=0.01, magic=202612)
+
+    assert result.success is False
+    assert result.retcode == -5
+    assert "ALLOW_LIVE_TRADING=true" in result.message
+    assert fake_mt5.sent_requests == []
+
+
+def test_send_market_order_allows_real_account_with_explicit_opt_in(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.account.trade_mode = fake_mt5.ACCOUNT_TRADE_MODE_REAL
+    conn = MT5Connector(login=123, server="demo", allow_live_trading=True)
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    result = conn.send_market_order(intent=intent, lot=0.01, magic=202612)
+
+    assert result.success is True
+    assert len(fake_mt5.sent_requests) == 1
+
+
+def test_send_market_order_requires_account_identity_match(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    conn = MT5Connector(login=456, server="demo")
+    conn.connect()
+    intent = TradeIntent(
+        symbol="XAUUSD.f",
+        side=OrderSide.BUY,
+        entry_price=3680.47,
+        stop_loss=3678.47,
+    )
+
+    result = conn.send_market_order(intent=intent, lot=0.01, magic=202612)
+
+    assert result.success is False
+    assert "login không khớp" in result.message
+    assert fake_mt5.sent_requests == []
 
 
 def test_open_and_close_positions_by_ticket_and_magic(fake_mt5: _FakeMT5Module) -> None:

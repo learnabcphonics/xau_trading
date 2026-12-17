@@ -177,6 +177,9 @@ class RiskGuard:
             to_utc=upper_bound_utc,
             symbol=None,
         )
+        history_synced = not (
+            len(magic_closed_positions) == 0 and expect_closed_positions
+        )
 
         if self.persistence is not None:
             day_start_equity, peak_equity = self.persistence.sync_equity(
@@ -191,6 +194,7 @@ class RiskGuard:
                 magic=magic,
                 closed_positions=magic_closed_positions,
                 now_utc=eval_time,
+                history_synced=history_synced,
             )
         else:
             consecutive_losses = _count_consecutive_losses(magic_closed_positions)
@@ -208,10 +212,8 @@ class RiskGuard:
         realized_pnl = round(daily_realized_pnl, 4)
         unrealized_pnl = round(float(equity) - float(balance), 4)
 
-        history_synced = True
         note: Optional[str] = None
-        if len(magic_closed_positions) == 0 and expect_closed_positions:
-            history_synced = False
+        if not history_synced:
             note = "Chưa thấy deal đóng trong cache lịch sử MT5 tại thời điểm quét."
 
         return AccountRiskSnapshot(

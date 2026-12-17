@@ -7,6 +7,8 @@ from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
 
 from connectors.base import (
+    AccountTradeMode,
+    AccountTradingInfo,
     BaseBrokerConnector,
     ClosedPositionSummary,
     OpenPositionInfo,
@@ -35,11 +37,13 @@ class MT5Connector(BaseBrokerConnector):
         password: Optional[str] = None,
         server: Optional[str] = None,
         path: Optional[str] = None,
+        allow_live_trading: bool = False,
     ) -> None:
         self.login = login
         self.password = password
         self.server = server
         self.path = path
+        self.allow_live_trading = allow_live_trading
         self._connected = False
 
     def connect(self) -> bool:
@@ -74,6 +78,29 @@ class MT5Connector(BaseBrokerConnector):
         if acc is None:
             raise RuntimeError(f"Không đọc được account_info: {mt5.last_error()}")  # type: ignore[attr-defined]
         return float(acc.balance), float(acc.equity)
+
+    def get_account_trading_info(self) -> AccountTradingInfo:
+        if not self.is_connected():
+            raise RuntimeError("MT5 chưa kết nối.")
+        acc = mt5.account_info()  # type: ignore[attr-defined]
+        if acc is None:
+            raise RuntimeError(f"Không đọc được account_info: {mt5.last_error()}")  # type: ignore[attr-defined]
+
+        trade_mode_value = int(getattr(acc, "trade_mode", -1))
+        if trade_mode_value == int(mt5.ACCOUNT_TRADE_MODE_DEMO):  # type: ignore[attr-defined]
+            trade_mode = AccountTradeMode.DEMO
+        elif trade_mode_value == int(mt5.ACCOUNT_TRADE_MODE_CONTEST):  # type: ignore[attr-defined]
+            trade_mode = AccountTradeMode.CONTEST
+        elif trade_mode_value == int(mt5.ACCOUNT_TRADE_MODE_REAL):  # type: ignore[attr-defined]
+            trade_mode = AccountTradeMode.REAL
+        else:
+            trade_mode = AccountTradeMode.UNKNOWN
+
+        login = getattr(acc, "login", None)
+        server = getattr(acc, "server", None)
+        if not isinstance(login, int) or not isinstance(server, str) or not server:
+            raise RuntimeError("MT5 không trả về login/server hợp lệ để xác minh tài khoản.")
+        return AccountTradingInfo(login=login, server=server, trade_mode=trade_mode)
 
     def get_free_margin(self) -> float:
         if not self.is_connected():
@@ -183,6 +210,26 @@ class MT5Connector(BaseBrokerConnector):
                 modes.append(fallback)
         return modes
 
+    def _order_submission_block_reason(self) -> Optional[str]:
+        if self.login is None or self.server is None:
+            return "MT5_LOGIN và MT5_SERVER phải được cấu hình để gửi lệnh."
+        try:
+            account = self.get_account_trading_info()
+        except RuntimeError as error:
+            return f"Không xác minh được tài khoản MT5: {error}"
+
+        if account.login != self.login:
+            return "MT5 login không khớp cấu hình."
+        if account.server.casefold() != self.server.casefold():
+            return "MT5 server không khớp cấu hình."
+        if account.trade_mode == AccountTradeMode.DEMO:
+            return None
+        if account.trade_mode == AccountTradeMode.REAL and self.allow_live_trading:
+            return None
+        if account.trade_mode == AccountTradeMode.REAL:
+            return "Tài khoản live bị chặn; cần bật ALLOW_LIVE_TRADING=true."
+        return f"Loại tài khoản MT5 không được hỗ trợ ({account.trade_mode.value})."
+
     def send_market_order(
         self,
         intent: TradeIntent,
@@ -194,6 +241,10 @@ class MT5Connector(BaseBrokerConnector):
     ) -> OrderExecutionResult:
         if not self.is_connected():
             return OrderExecutionResult(False, None, None, -1, "MT5 chưa kết nối")
+
+        block_reason = self._order_submission_block_reason()
+        if block_reason is not None:
+            return OrderExecutionResult(False, None, None, -5, block_reason)
 
         spec = self.get_symbol_info(intent.symbol)
         digits = (

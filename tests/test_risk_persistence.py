@@ -7,12 +7,44 @@ import logging
 import sqlite3
 from unittest.mock import Mock
 
+import pytest
+
 from config.settings import AppSettings
-from connectors.base import ClosedPositionSummary, OrderSide, SymbolInfo, TradeIntent
+from connectors.base import (
+    AccountTradeMode,
+    AccountTradingInfo,
+    ClosedPositionSummary,
+    OpenPositionInfo,
+    OrderExecutionResult,
+    OrderSide,
+    SymbolInfo,
+    TradeIntent,
+)
 from main import run_once
 from risk.models import AccountRiskSnapshot, RiskConfig
 from risk.persistence import RiskPersistence
 from risk.guard import RiskGuard
+
+
+def test_allow_live_trading_is_opt_in(monkeypatch):
+    monkeypatch.setenv("ALLOW_LIVE_TRADING", "false")
+    assert AppSettings.from_env().allow_live_trading is False
+
+    monkeypatch.setenv("ALLOW_LIVE_TRADING", "true")
+    assert AppSettings.from_env().allow_live_trading is True
+
+
+def test_app_settings_requires_symbol_from_environment(monkeypatch):
+    monkeypatch.delenv("SYMBOL", raising=False)
+
+    with pytest.raises(ValueError, match="SYMBOL phải được cấu hình"):
+        AppSettings.from_env()
+
+
+def test_app_settings_uses_symbol_from_environment(monkeypatch):
+    monkeypatch.setenv("SYMBOL", "XAUUSD.f")
+
+    assert AppSettings.from_env().symbol == "XAUUSD.f"
 
 
 def _closed_position(position_id: int, net_pnl: float, hour: int) -> ClosedPositionSummary:
@@ -68,7 +100,9 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
         persistence=store,
         account_key="demo:123",
         magic=12345,
-        margin_calculator=lambda intent, lot: 1.0,
+        margin_calculator=lambda intent, lot: (
+            1.0 if intent.symbol and lot > 0 else 0.0
+        ),
     )
     now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
     snapshot = AccountRiskSnapshot(
@@ -258,3 +292,361 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
     assert decision == (1,)
     assert execution == ("dry_run",)
     connector.send_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("trade_mode", "allow_live_trading", "account_login", "account_server", "expected_send"),
+    [
+        (AccountTradeMode.DEMO, False, 123, "demo", True),
+        (AccountTradeMode.REAL, False, 123, "demo", False),
+        (AccountTradeMode.REAL, True, 123, "demo", True),
+        (AccountTradeMode.REAL, True, 999, "demo", False),
+        (AccountTradeMode.REAL, True, 123, "other-server", False),
+        (AccountTradeMode.CONTEST, True, 123, "demo", False),
+        (AccountTradeMode.UNKNOWN, True, 123, "demo", False),
+    ],
+)
+def test_run_once_requires_live_opt_in_and_verified_account(
+    tmp_path,
+    trade_mode: AccountTradeMode,
+    allow_live_trading: bool,
+    account_login: int,
+    account_server: str,
+    expected_send: bool,
+):
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password="configured",
+        mt5_server="demo",
+        mt5_path=None,
+        allow_live_trading=allow_live_trading,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 1000.0)
+    connector.get_free_margin.return_value = 1000.0
+    connector.calculate_required_margin.return_value = 1.0
+    connector.get_open_positions.side_effect = [
+        [],
+        [
+            OpenPositionInfo(
+                ticket=1,
+                position_id=1,
+                symbol="XAUUSD.f",
+                side=OrderSide.BUY,
+                volume=0.01,
+                price_open=3680.0,
+                sl=3678.0,
+                tp=3684.0,
+                magic=12345,
+                comment="test",
+            )
+        ],
+    ]
+    connector.get_closed_positions_by_magic.return_value = []
+    connector.get_account_trading_info.return_value = AccountTradingInfo(
+        login=account_login,
+        server=account_server,
+        trade_mode=trade_mode,
+    )
+    connector.get_symbol_info.return_value = SymbolInfo(
+        symbol="XAUUSD.f",
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=0.1,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=10,
+        bid=3679.80,
+        ask=3680.00,
+    )
+    connector.send_market_order.return_value = OrderExecutionResult(
+        success=True,
+        ticket=1,
+        fill_price=3680.0,
+        retcode=10009,
+        message="Request executed",
+    )
+
+    persistence = RiskPersistence(tmp_path / "risk.sqlite3")
+    guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=persistence,
+        account_key="demo:123",
+        magic=12345,
+        margin_calculator=connector.calculate_required_margin,
+    )
+
+    run_once(
+        settings=settings,
+        connector=connector,
+        guard=guard,
+        persistence=persistence,
+        logger=logging.getLogger("test-live-account-guard"),
+        dry_run=False,
+    )
+    persistence.close()
+
+    assert connector.send_market_order.called is expected_send
+    with sqlite3.connect(tmp_path / "risk.sqlite3") as connection:
+        event = connection.execute(
+            "SELECT status FROM execution_events ORDER BY rowid DESC LIMIT 1"
+        ).fetchone()
+    assert event == (("position_confirmed",) if expected_send else ("account_guard_blocked",))
+
+
+def test_run_once_blocks_when_history_is_not_synced(tmp_path):
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password=None,
+        mt5_server="demo",
+        mt5_path=None,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 1000.0)
+    connector.get_free_margin.return_value = 1000.0
+    connector.calculate_required_margin.return_value = 1.0
+    connector.get_open_positions.return_value = []
+    connector.get_closed_positions_by_magic.return_value = []
+    connector.get_account_trading_info.return_value = AccountTradingInfo(
+        login=123,
+        server="demo",
+        trade_mode=AccountTradeMode.DEMO,
+    )
+    connector.get_symbol_info.return_value = SymbolInfo(
+        symbol="XAUUSD.f",
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=0.1,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=10,
+        bid=3679.80,
+        ask=3680.00,
+    )
+    persistence = RiskPersistence(tmp_path / "risk.sqlite3")
+    guard = RiskGuard(
+        config=RiskConfig(block_when_history_unsynced=True),
+        persistence=persistence,
+        account_key="demo:123",
+        magic=12345,
+        margin_calculator=connector.calculate_required_margin,
+    )
+
+    run_once(
+        settings=settings,
+        connector=connector,
+        guard=guard,
+        persistence=persistence,
+        logger=logging.getLogger("test-history-unsynced"),
+        dry_run=False,
+    )
+    persistence.close()
+
+    with sqlite3.connect(tmp_path / "risk.sqlite3") as connection:
+        decision = connection.execute(
+            "SELECT allowed, reason FROM risk_decisions"
+        ).fetchone()
+    assert decision is not None
+    assert decision[0] == 0
+    assert "lịch sử lệnh đóng chưa đồng bộ" in decision[1].lower()
+    connector.send_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize("failure_point", ["account", "history"])
+def test_run_once_does_not_send_when_mt5_state_cannot_be_read(
+    tmp_path,
+    failure_point: str,
+):
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password=None,
+        mt5_server="demo",
+        mt5_path=None,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 1000.0)
+    connector.get_free_margin.return_value = 1000.0
+    connector.calculate_required_margin.return_value = 1.0
+    connector.get_open_positions.return_value = []
+    connector.get_closed_positions_by_magic.return_value = []
+    connector.get_symbol_info.return_value = SymbolInfo(
+        symbol="XAUUSD.f",
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=0.1,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=10,
+        bid=3679.80,
+        ask=3680.00,
+    )
+    if failure_point == "account":
+        connector.get_account_metrics.side_effect = RuntimeError("MT5 disconnected")
+    else:
+        connector.get_closed_positions_by_magic.side_effect = RuntimeError(
+            "MT5 history unavailable"
+        )
+
+    persistence = RiskPersistence(tmp_path / f"{failure_point}.sqlite3")
+    guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=persistence,
+        account_key="demo:123",
+        magic=12345,
+        margin_calculator=connector.calculate_required_margin,
+    )
+
+    with pytest.raises(RuntimeError):
+        run_once(
+            settings=settings,
+            connector=connector,
+            guard=guard,
+            persistence=persistence,
+            logger=logging.getLogger("test-mt5-state-unavailable"),
+            dry_run=False,
+        )
+    persistence.close()
+
+    connector.send_market_order.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected_events"),
+    [
+        ("exception", ["dispatch_started"]),
+        ("no_response", ["dispatch_started", "execution_unknown"]),
+        (
+            "accepted_but_not_visible",
+            ["dispatch_started", "broker_accepted", "execution_unknown"],
+        ),
+    ],
+)
+def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
+    tmp_path,
+    outcome: str,
+    expected_events: list[str],
+):
+    database_path = tmp_path / "risk.sqlite3"
+    settings = AppSettings(
+        mt5_login=123,
+        mt5_password=None,
+        mt5_server="demo",
+        mt5_path=None,
+        symbol="XAUUSD.f",
+        price_digits=2,
+        magic_number=12345,
+    )
+    connector = Mock()
+    connector.get_account_metrics.return_value = (1000.0, 1000.0)
+    connector.get_free_margin.return_value = 1000.0
+    connector.calculate_required_margin.return_value = 1.0
+    connector.get_open_positions.return_value = []
+    connector.get_closed_positions_by_magic.return_value = []
+    connector.get_account_trading_info.return_value = AccountTradingInfo(
+        login=123,
+        server="demo",
+        trade_mode=AccountTradeMode.DEMO,
+    )
+    connector.get_symbol_info.return_value = SymbolInfo(
+        symbol="XAUUSD.f",
+        digits=2,
+        point=0.01,
+        tick_size=0.01,
+        tick_value=0.1,
+        volume_min=0.01,
+        volume_max=10.0,
+        volume_step=0.01,
+        spread_points=10,
+        bid=3679.80,
+        ask=3680.00,
+    )
+
+    first_store = RiskPersistence(database_path)
+    first_guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=first_store,
+        account_key="demo:123",
+        magic=12345,
+        margin_calculator=connector.calculate_required_margin,
+    )
+    if outcome == "exception":
+        connector.send_market_order.side_effect = RuntimeError("response lost")
+    elif outcome == "no_response":
+        connector.send_market_order.return_value = OrderExecutionResult(
+            success=False,
+            ticket=None,
+            fill_price=None,
+            retcode=-2,
+            message="No response from MT5",
+        )
+    else:
+        connector.send_market_order.return_value = OrderExecutionResult(
+            success=True,
+            ticket=7654321,
+            fill_price=3680.0,
+            retcode=10009,
+            message="Accepted but not visible",
+        )
+
+    if outcome == "exception":
+        with pytest.raises(RuntimeError, match="response lost"):
+            run_once(
+                settings=settings,
+                connector=connector,
+                guard=first_guard,
+                persistence=first_store,
+                logger=logging.getLogger("test-unknown-dispatch"),
+                dry_run=False,
+            )
+    else:
+        run_once(
+            settings=settings,
+            connector=connector,
+            guard=first_guard,
+            persistence=first_store,
+            logger=logging.getLogger("test-unknown-dispatch"),
+            dry_run=False,
+        )
+    first_store.close()
+
+    restarted_store = RiskPersistence(database_path)
+    restarted_guard = RiskGuard(
+        config=RiskConfig(),
+        persistence=restarted_store,
+        account_key="demo:123",
+        magic=12345,
+        margin_calculator=connector.calculate_required_margin,
+    )
+    run_once(
+        settings=settings,
+        connector=connector,
+        guard=restarted_guard,
+        persistence=restarted_store,
+        logger=logging.getLogger("test-restart-duplicate-guard"),
+        dry_run=False,
+    )
+    restarted_store.close()
+
+    assert connector.send_market_order.call_count == 1
+    with sqlite3.connect(database_path) as connection:
+        events = connection.execute(
+            "SELECT status FROM execution_events ORDER BY event_id"
+        ).fetchall()
+    assert events == [(status,) for status in expected_events] + [
+        ("duplicate_guard_blocked",)
+    ]

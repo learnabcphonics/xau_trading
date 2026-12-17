@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import pytest
@@ -56,6 +56,34 @@ def test_snapshot_base_capital_prefers_equity_and_falls_back_to_balance():
 
     assert equity_snapshot.base_capital == pytest.approx(800.0)
     assert fallback_snapshot.base_capital == pytest.approx(700.0)
+
+
+def test_unsynced_empty_history_does_not_advance_persistence_watermark(tmp_path):
+    store = RiskPersistence(tmp_path / "risk.sqlite3")
+    account_key = "demo:123"
+    magic = 12345
+    previous_sync = datetime(2026, 12, 17, 4, tzinfo=timezone.utc)
+    store.sync_equity(account_key, magic, 1000.0, 0.0, previous_sync)
+    store.sync_closed_positions(account_key, magic, [], previous_sync)
+    previous_watermark = store.get_history_watermark_msc(account_key, magic)
+
+    guard = RiskGuard(
+        config=RiskConfig(block_when_history_unsynced=True),
+        persistence=store,
+        account_key=account_key,
+        magic=magic,
+    )
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(closed_positions=[]),
+        magic=magic,
+        symbol="XAUUSD.f",
+        now_utc=previous_sync + timedelta(minutes=1),
+        expect_closed_positions=True,
+    )
+
+    assert snapshot.history_synced is False
+    assert store.get_history_watermark_msc(account_key, magic) == previous_watermark
+    store.close()
 
 
 class FakeMT5ConnectorWithMargin(MT5Connector):
@@ -209,7 +237,7 @@ def test_guard_blocks_when_required_margin_exceeds_usable_free_margin():
             max_total_open_risk_pct=10.0,
             min_free_margin_buffer_pct=20.0,
         ),
-        margin_calculator=lambda intent, lot: 120.0 * lot,
+        margin_calculator=lambda _intent, lot: 120.0 * lot,
     )
     spec = _make_symbol_info(symbol="XAUUSD.f")
     connector = FakeMT5ConnectorWithMargin(
@@ -243,7 +271,7 @@ def test_guard_blocks_when_required_margin_exceeds_usable_free_margin():
     ("margin_calculator", "expected_reason"),
     [
         (None, "Chưa cấu hình bộ tính margin"),
-        (lambda intent, lot: 0.0, "Broker không trả về margin"),
+        (lambda _intent, _lot: 0.0, "Broker không trả về margin"),
     ],
 )
 def test_guard_blocks_when_required_margin_cannot_be_verified(
@@ -428,7 +456,7 @@ def test_guard_respects_include_unrealized_daily_loss_setting(
             min_free_margin_buffer_pct=0.0,
             include_unrealized_in_daily_loss=include_unrealized,
         ),
-        margin_calculator=lambda intent, lot: 1.0,
+        margin_calculator=lambda _intent, _lot: 1.0,
     )
     snapshot = AccountRiskSnapshot(
         evaluated_at_utc=now,
@@ -524,7 +552,7 @@ def test_guard_uses_persisted_day_start_equity_after_restart(tmp_path):
         persistence=store,
         account_key="demo:123",
         magic=12345,
-        margin_calculator=lambda intent, lot: 1.0,
+        margin_calculator=lambda _intent, _lot: 1.0,
     )
     closed_position = ClosedPositionSummary(
         position_id=1,

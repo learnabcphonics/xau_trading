@@ -11,6 +11,20 @@ class OrderSide(str, Enum):
     SELL = "SELL"
 
 
+class AccountTradeMode(str, Enum):
+    DEMO = "demo"
+    CONTEST = "contest"
+    REAL = "real"
+    UNKNOWN = "unknown"
+
+
+@dataclass(frozen=True)
+class AccountTradingInfo:
+    login: int
+    server: str
+    trade_mode: AccountTradeMode
+
+
 @dataclass(frozen=True)
 class TradeIntent:
     symbol: str

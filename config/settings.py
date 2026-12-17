@@ -20,6 +20,13 @@ def _get_optional_str(name: str) -> Optional[str]:
     return val if val else None
 
 
+def _get_required_str(name: str) -> str:
+    val = os.getenv(name, "").strip()
+    if not val:
+        raise ValueError(f"{name} phải được cấu hình trong .env.")
+    return val
+
+
 def _get_bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
     if raw is None:
@@ -34,9 +41,9 @@ class AppSettings:
     mt5_password: Optional[str]
     mt5_server: Optional[str]
     mt5_path: Optional[str]
+    symbol: str
 
     # Prop & XAUUSD risk rules
-    symbol: str = "XAUUSD"
     price_digits: Optional[int] = None
     max_drawdown_pct: float = 10.0
     soft_daily_loss_pct: float = 2.0
@@ -48,6 +55,7 @@ class AppSettings:
     magic_number: int = 202612
     state_file: str = "runtime_state.json"
     risk_state_db: str = "risk_state.sqlite3"
+    allow_live_trading: bool = False
 
     @classmethod
     def from_env(cls) -> "AppSettings":
@@ -56,7 +64,8 @@ class AppSettings:
             mt5_password=_get_optional_str("MT5_PASSWORD"),
             mt5_server=_get_optional_str("MT5_SERVER"),
             mt5_path=_get_optional_str("MT5_PATH"),
-            symbol=os.getenv("SYMBOL", "XAUUSD").strip(),
+            allow_live_trading=_get_bool("ALLOW_LIVE_TRADING", False),
+            symbol=_get_required_str("SYMBOL"),
             price_digits=_get_optional_int("PRICE_DIGITS"),
             max_drawdown_pct=float(os.getenv("MAX_DRAWDOWN_PCT", "10.0")),
             soft_daily_loss_pct=float(os.getenv("SOFT_DAILY_LOSS_PCT", "2.0")),

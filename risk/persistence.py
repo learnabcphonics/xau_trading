@@ -245,6 +245,7 @@ class RiskPersistence:
         magic: int,
         closed_positions: list[ClosedPositionSummary],
         now_utc: datetime,
+        history_synced: bool = True,
     ) -> int:
         evaluated_at = ensure_utc(now_utc)
         watermark_msc = int(evaluated_at.timestamp() * 1000)
@@ -294,7 +295,11 @@ class RiskPersistence:
                 streak = int(state["consecutive_losses"])
 
             old_watermark = state["history_watermark_msc"]
-            watermark = max(watermark_msc, int(old_watermark or 0))
+            watermark = (
+                max(watermark_msc, int(old_watermark or 0))
+                if history_synced
+                else old_watermark
+            )
             connection.execute(
                 """
                 UPDATE risk_state
@@ -383,6 +388,47 @@ class RiskPersistence:
                     message,
                 ),
             )
+
+    def start_order_submission_if_clear(
+        self,
+        account_key: str,
+        magic: int,
+        symbol: str,
+        decision_id: str,
+        message: str,
+    ) -> bool:
+        with self._transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT 1
+                FROM risk_decisions AS decision
+                JOIN execution_events AS event
+                    ON event.decision_id = decision.decision_id
+                WHERE decision.account_key=? AND decision.magic=? AND decision.symbol=?
+                    AND event.status IN (
+                        'dispatch_started', 'broker_accepted', 'execution_unknown'
+                    )
+                    AND event.event_id = (
+                        SELECT MAX(latest.event_id)
+                        FROM execution_events AS latest
+                        WHERE latest.decision_id = event.decision_id
+                    )
+                LIMIT 1
+                """,
+                (account_key, int(magic), symbol),
+            ).fetchone()
+            if row is not None:
+                return False
+
+            connection.execute(
+                """
+                INSERT INTO execution_events (
+                    decision_id, created_at_utc, status, message
+                ) VALUES (?, ?, 'dispatch_started', ?)
+                """,
+                (decision_id, datetime.now(timezone.utc).isoformat(), message),
+            )
+        return True
 
     @staticmethod
     def _to_json(value: object) -> str:
