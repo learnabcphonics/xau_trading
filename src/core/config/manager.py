@@ -8,8 +8,9 @@ from pathlib import Path
 from typing import Any, Optional, Protocol, get_type_hints
 
 from src.risk.models import RiskConfig
+from .converters import coerce_value
 from .loader import ConfigLoader
-from .settings import AppSettings, _coerce_value
+from .settings import AppSettings
 
 
 @dataclass(frozen=True)
@@ -136,7 +137,7 @@ def _build_risk_config(values: Mapping[str, Any]) -> RiskConfig:
 
     hints = get_type_hints(RiskConfig)
     parsed = {
-        field.name: _coerce_value(
+        field.name: coerce_value(
             f"risk.{field.name}", values[field.name], hints[field.name]
         )
         for field in fields(RiskConfig)

@@ -30,10 +30,10 @@ from tests.risk_config_helpers import make_test_risk_config
 
 def test_allow_live_trading_is_opt_in(monkeypatch):
     monkeypatch.setenv("ALLOW_LIVE_TRADING", "false")
-    assert AppSettings.from_env().allow_live_trading is False
+    assert ConfigManager().load().app_settings.allow_live_trading is False
 
     monkeypatch.setenv("ALLOW_LIVE_TRADING", "true")
-    assert AppSettings.from_env().allow_live_trading is True
+    assert ConfigManager().load().app_settings.allow_live_trading is True
 
 
 def test_config_manager_requires_symbol_when_no_source_provides_it(monkeypatch):
@@ -91,7 +91,7 @@ def test_risk_repository_migrates_legacy_schema_without_losing_data(tmp_path):
 def test_app_settings_uses_symbol_from_environment(monkeypatch):
     monkeypatch.setenv("SYMBOL", "XAUUSD.f")
 
-    assert AppSettings.from_env().symbol == "XAUUSD.f"
+    assert ConfigManager().load().app_settings.symbol == "XAUUSD.f"
 
 
 def _closed_position(position_id: int, net_pnl: float, hour: int) -> ClosedPositionSummary:

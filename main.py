@@ -5,6 +5,8 @@ from pathlib import Path
 import time
 from typing import Optional
 
+from dotenv import load_dotenv
+
 from src.core.adapters.base import (
     AccountTradingInfo,
     AccountTradeMode,
@@ -368,6 +370,7 @@ def main(
     if max_cycles is None and not sync_only:
         raise ValueError("max_cycles=None chỉ được dùng với sync_only=True.")
 
+    load_dotenv()
     logger = setup_logger("logs")
     application_config = ConfigManager().load()
     settings = application_config.app_settings

@@ -23,6 +23,10 @@ those features. Secrets should be supplied through the provider or environment,
 not committed to YAML. Unknown keys and invalid values are reported rather than
 silently ignored.
 
+The application entry point loads `.env` explicitly before asking
+`ConfigManager` to read environment overrides. Importing settings modules does
+not load environment files or otherwise mutate process state.
+
 `ConfigManager.load()` returns both app settings and the single validated risk
 configuration. Existing code that only needs application settings can continue
 using `AppSettings.from_env()`. Other entry points can inject sources directly:
