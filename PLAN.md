@@ -103,6 +103,10 @@ xau_trading/
 ├── README.md
 └── main.py
 
+`tests/unit` covers individual components, `tests/integration` verifies
+collaboration between risk components and SQLite, and `tests/fixtures`
+contains shared test helpers.
+
 `src/core/config` responsibilities:
 
 | Component | Responsibility | Must not do |

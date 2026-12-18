@@ -16,7 +16,7 @@ def _write_risk_yaml(
     missing: tuple[str, ...] = (),
 ) -> None:
     config_dir.mkdir(parents=True, exist_ok=True)
-    canonical_config = Path(__file__).resolve().parents[1] / "config" / "risk.yaml"
+    canonical_config = Path(__file__).resolve().parents[2] / "config" / "risk.yaml"
     values = yaml.safe_load(canonical_config.read_text(encoding="utf-8"))["risk"]
     for key in missing:
         values.pop(key)
@@ -34,7 +34,7 @@ def _write_execution_yaml(
     missing: tuple[str, ...] = (),
 ) -> None:
     config_dir.mkdir(parents=True, exist_ok=True)
-    canonical_config = Path(__file__).resolve().parents[1] / "config" / "execution.yaml"
+    canonical_config = Path(__file__).resolve().parents[2] / "config" / "execution.yaml"
     values = yaml.safe_load(canonical_config.read_text(encoding="utf-8"))["execution"]
     for key in missing:
         values.pop(key)

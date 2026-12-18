@@ -7,7 +7,7 @@ from src.core.config.manager import ApplicationConfig
 from src.core.config.settings import AppSettings
 from src.execution import ExecutionConfig
 from src.market_data import MarketDataConfig
-from tests.risk_config_helpers import make_test_risk_config
+from tests.fixtures.risk_config_helpers import make_test_risk_config
 
 
 def test_build_container_composes_dependencies_and_closes_them(monkeypatch):

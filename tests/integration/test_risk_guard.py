@@ -18,7 +18,7 @@ from src.market_data import SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
-from tests.risk_config_helpers import make_test_risk_config
+from tests.fixtures.risk_config_helpers import make_test_risk_config
 
 
 def _to_msc(dt_utc: datetime) -> int:
