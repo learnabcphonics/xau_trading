@@ -10,17 +10,17 @@ from src.execution import (
     OrderSide,
     TradeIntent,
 )
-from src.core.config.settings import AppSettings
+from src.core.config.manager import ApplicationConfig
 from src.core.adapters.mt5_connector import MT5Connector
-from src.market_data import SymbolInfo
+from src.market_data import MarketDataConfig, SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.repositories import RiskRepository
 from src.bootstrap import build_container
 
 
-def resolve_digits(settings: AppSettings, spec: SymbolInfo) -> int:
-    if settings.price_digits is not None and settings.price_digits >= 0:
-        return int(settings.price_digits)
+def resolve_digits(config: MarketDataConfig, spec: SymbolInfo) -> int:
+    if config.price_digits is not None and config.price_digits >= 0:
+        return int(config.price_digits)
     return int(spec.digits)
 
 
@@ -50,10 +50,12 @@ def build_test_intent(
 
 
 def _account_order_block_reason(
-    settings: AppSettings,
+    config: ApplicationConfig,
     connector: MT5Connector,
     account_info: Optional[AccountTradingInfo] = None,
 ) -> Optional[str]:
+    settings = config.app_settings
+    execution_config = config.execution_config
     if settings.mt5_login is None or settings.mt5_server is None:
         return "MT5_LOGIN và MT5_SERVER phải được cấu hình để xác minh tài khoản trước khi gửi lệnh."
 
@@ -69,7 +71,10 @@ def _account_order_block_reason(
         return "MT5 server không khớp cấu hình; chặn gửi lệnh."
     if account_info.trade_mode == AccountTradeMode.DEMO:
         return None
-    if account_info.trade_mode == AccountTradeMode.REAL and settings.allow_live_trading:
+    if (
+        account_info.trade_mode == AccountTradeMode.REAL
+        and execution_config.allow_live_trading
+    ):
         return None
     if account_info.trade_mode == AccountTradeMode.REAL:
         return "Tài khoản live bị chặn; cần bật ALLOW_LIVE_TRADING=true để cho phép."
@@ -80,7 +85,7 @@ def _account_order_block_reason(
 
 
 def run_once(
-    settings: AppSettings,
+    application_config: ApplicationConfig,
     connector: MT5Connector,
     guard: RiskGuard,
     persistence: RiskRepository,
@@ -90,15 +95,18 @@ def run_once(
     sl_price_distance: float = 2.0,
     tp_price_distance: Optional[float] = 4.0,
 ) -> None:
+    settings = application_config.app_settings
+    execution_config = application_config.execution_config
+    market_data_config = application_config.market_data_config
     balance, equity = connector.get_account_metrics()
 
-    spec = connector.get_symbol_info(settings.symbol)
-    active_digits = resolve_digits(settings, spec)
+    spec = connector.get_symbol_info(market_data_config.symbol)
+    active_digits = resolve_digits(market_data_config, spec)
     price_fmt = f"{{:.{active_digits}f}}"
 
     entry_price = spec.ask if side == OrderSide.BUY else spec.bid
     intent = build_test_intent(
-        symbol=settings.symbol,
+        symbol=market_data_config.symbol,
         side=side,
         entry_price=entry_price,
         digits=active_digits,
@@ -108,8 +116,8 @@ def run_once(
 
     snapshot = guard.build_snapshot(
         connector=connector,
-        magic=settings.magic_number,
-        symbol=settings.symbol,
+        magic=execution_config.magic_number,
+        symbol=market_data_config.symbol,
         expect_closed_positions=guard.config.block_when_history_unsynced,
         symbol_info_resolver=connector.get_symbol_info,
     )
@@ -155,7 +163,7 @@ def run_once(
         )
         return
 
-    account_block_reason = _account_order_block_reason(settings, connector)
+    account_block_reason = _account_order_block_reason(application_config, connector)
     if account_block_reason is not None:
         logger.error("%s", account_block_reason)
         persistence.record_execution_event(
@@ -168,7 +176,7 @@ def run_once(
     account_key = f"{settings.mt5_server}:{settings.mt5_login}"
     if not persistence.start_order_submission_if_clear(
         account_key,
-        settings.magic_number,
+        execution_config.magic_number,
         intent.symbol,
         decision.decision_id,
         "Bắt đầu gửi lệnh tới MT5.",
@@ -184,12 +192,12 @@ def run_once(
 
     logger.info(
         f"[ORDER-SUBMISSION] Đang gửi lệnh: symbol={intent.symbol} side={intent.side.value} "
-        f"lot={decision.lot:.2f} sl={sl_str} tp={tp_str} magic={settings.magic_number}"
+        f"lot={decision.lot:.2f} sl={sl_str} tp={tp_str} magic={execution_config.magic_number}"
     )
     result = connector.send_market_order(
         intent=intent,
         lot=decision.lot,
-        magic=settings.magic_number,
+        magic=execution_config.magic_number,
         deviation=20,
         comment="xau_demo_test",
         digits_override=active_digits,
@@ -218,7 +226,7 @@ def run_once(
     try:
         open_positions = connector.get_open_positions(
             symbol=intent.symbol,
-            magic=settings.magic_number,
+            magic=execution_config.magic_number,
         )
     except RuntimeError as error:
         reason = f"Broker đã chấp nhận nhưng không xác minh được vị thế; chặn gửi lặp: {error}"
@@ -258,13 +266,16 @@ def run_once(
 
 
 def run_sync_only(
-    settings: AppSettings,
+    application_config: ApplicationConfig,
     connector: MT5Connector,
     guard: RiskGuard,
     logger: logging.Logger,
     poll_seconds: float = 15.0,
     max_cycles: Optional[int] = 1,
 ) -> None:
+    settings = application_config.app_settings
+    execution_config = application_config.execution_config
+    market_data_config = application_config.market_data_config
     if poll_seconds < 0:
         raise ValueError("poll_seconds không được âm.")
     if max_cycles is not None and max_cycles < 1:
@@ -290,7 +301,7 @@ def run_sync_only(
             )
         else:
             account_block_reason = _account_order_block_reason(
-                settings,
+                application_config,
                 connector,
                 account_info=account_info,
             )
@@ -302,8 +313,8 @@ def run_sync_only(
             try:
                 snapshot = guard.build_snapshot(
                     connector=connector,
-                    magic=settings.magic_number,
-                    symbol=settings.symbol,
+                    magic=execution_config.magic_number,
+                    symbol=market_data_config.symbol,
                     expect_closed_positions=guard.config.block_when_history_unsynced,
                     symbol_info_resolver=connector.get_symbol_info,
                 )
@@ -352,7 +363,7 @@ def main(
     if container is None:
         return
     logger = container.logger
-    settings = container.application_config.app_settings
+    application_config = container.application_config
     connector = container.connector
     persistence = container.persistence
     guard = container.guard
@@ -366,7 +377,7 @@ def main(
         if sync_only:
             logger.info("SYNC-ONLY: chỉ đồng bộ history/risk state; không gửi lệnh.")
             run_sync_only(
-                settings=settings,
+                application_config=application_config,
                 connector=connector,
                 guard=guard,
                 logger=logger,
@@ -377,7 +388,7 @@ def main(
             for cycle in range(1, max_cycles + 1):
                 logger.info("--- Bắt đầu chu kỳ %d/%d ---", cycle, max_cycles)
                 run_once(
-                    settings=settings,
+                    application_config=application_config,
                     connector=connector,
                     guard=guard,
                     persistence=persistence,

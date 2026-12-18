@@ -19,21 +19,23 @@ Settings are merged in this order, with later sources taking precedence:
 6. CLI overrides passed to `ConfigManager.load()`
 
 The YAML files group related settings under `mt5`, `market_data`, `risk`, and
-`execution`. All `RiskConfig` fields are required in `risk.yaml` and validated
-by the configuration validators; risk values are not duplicated in
-`AppSettings`. The research, strategy, backtesting, and monitoring files reserve
-the planned locations for those subsystems; their schemas will be added with
-those features. Secrets should be supplied through the provider or environment,
-not committed to YAML. Unknown keys and invalid values are reported rather than
-silently ignored.
+`execution`. `RiskConfig`, `MarketDataConfig`, and `ExecutionConfig` are owned
+by their respective domains, with their defaults defined in `risk.yaml`,
+`market_data.yaml`, and `execution.yaml`. `AppSettings` contains only
+application-level settings such as MT5 connection values and runtime paths.
+Domain settings are not duplicated in `AppSettings`; recognized environment
+variables and CLI arguments remain explicit overrides. The research, strategy,
+backtesting, and monitoring files reserve the planned locations for those
+subsystems; their schemas will be added with those features. Secrets should be
+supplied through the provider or environment, not committed to YAML. Unknown
+keys and invalid values are reported rather than silently ignored.
 
 The application entry point loads `.env` explicitly before asking
 `ConfigManager` to read environment overrides. Importing settings modules does
 not load environment files or otherwise mutate process state.
 
-`ConfigManager.load()` returns both app settings and the single validated risk
-configuration. Entry points that only need application settings can select
-`app_settings` from the returned configuration. Other entry points can inject
+`ConfigManager.load()` returns typed app, risk, execution, and market-data
+configuration objects. Entry points can select the domains they need or inject
 sources directly:
 
 ```python
@@ -42,4 +44,6 @@ config = ConfigManager().load(
 )
 settings = config.app_settings
 risk_config = config.risk_config
+execution_config = config.execution_config
+market_data_config = config.market_data_config
 ```

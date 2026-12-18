@@ -50,6 +50,13 @@ xau_trading/
 │   │   ├── database/
 │   │   │   ├── __init__.py
 │   │   │   └── sqlite.py
+│   │   ├── adapters/
+│   │   │   ├── __init__.py
+│   │   │   ├── base.py
+│   │   │   ├── mt5_connector.py
+│   │   │   ├── mt5_session.py
+│   │   │   ├── mt5_market_data.py
+│   │   │   └── mt5_execution.py
 │   │   ├── security/
 │   │   ├── events/
 │   │   └── container.py
@@ -105,7 +112,9 @@ xau_trading/
 Configuration flow: YAML is read by `ConfigLoader`; `ConfigManager` merges it
 with environment, secret-provider, and CLI overrides, then converts and
 validates the resulting settings. `.env` loading belongs to the application
-bootstrap, not the config models. `RiskConfig` remains owned by `src/risk`.
+bootstrap, not the config models. `RiskConfig`, `ExecutionConfig`, and
+`MarketDataConfig` remain owned by their respective domains; `AppSettings`
+contains only application-level settings.
 
 `src/bootstrap/application.py` is the composition root: it loads configuration
 and constructs the connector, risk repository, and risk guard. The
@@ -129,16 +138,20 @@ Core database code provides storage infrastructure; domain repositories such
 as `src/risk/repositories/RiskRepository` own their tables and queries.
 
 `src/market_data` owns read-only market-data types and provider contracts.
-`models.py` defines typed symbol specifications and quotes, while `ports.py`
-defines the `MarketDataProvider` interface. It does not own MT5 session
-lifecycle or order submission. The current `MT5Connector` implements this
-contract alongside execution; split concrete MT5 adapters only after their
-shared terminal-session lifecycle has an explicit owner.
+`models.py` defines `MarketDataConfig`, symbol specifications, and quotes,
+while `ports.py` defines the `MarketDataProvider` interface. It does not own
+MT5 session lifecycle or order submission. `MT5MarketDataAdapter` implements
+this contract using the shared `MT5Session`.
 
-`src/execution` owns order intents/results, position and closed-trade models,
-and the `ExecutionProvider` contract for account preflight, order submission,
-position queries/closes, and closed-position history. It does not call broker
-SDKs or manage terminal sessions. `MT5Connector` currently implements both
-the market-data and execution contracts while owning the shared terminal
-session. Account identity checks and the explicit `allow_live_trading` guard
-remain enforced before order submission.
+`src/execution` owns `ExecutionConfig`, order intents/results, position and
+closed-trade models, and the `ExecutionProvider` contract for account
+preflight, order submission, position queries/closes, and closed-position
+history. It does not call broker SDKs or manage terminal sessions.
+`MT5ExecutionAdapter` implements this contract and retains account identity
+checks and the explicit `allow_live_trading` guard before order submission.
+
+`src/core/adapters` owns broker-specific implementations. `MT5Session` alone
+initializes, checks, and shuts down the terminal; `MT5MarketDataAdapter` and
+`MT5ExecutionAdapter` share that session. `MT5Connector` remains a compatibility
+facade that delegates to these adapters and preserves the existing application
+entry points.

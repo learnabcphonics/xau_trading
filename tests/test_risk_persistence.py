@@ -13,28 +13,51 @@ from src.execution import (
     AccountTradeMode,
     AccountTradingInfo,
     ClosedPositionSummary,
+    ExecutionConfig,
     OpenPositionInfo,
     OrderExecutionResult,
     OrderSide,
     TradeIntent,
 )
 from main import run_once, run_sync_only
-from src.core.config.manager import ConfigManager
+from src.core.config.manager import ApplicationConfig, ConfigManager
 from src.core.config.settings import AppSettings
 from src.core.time import SimulationClock
-from src.market_data import SymbolInfo
+from src.market_data import MarketDataConfig, SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
 from tests.risk_config_helpers import make_test_risk_config
 
 
+def _make_application_config(
+    settings: AppSettings,
+    *,
+    symbol: str = "XAUUSD.f",
+    price_digits: int | None = 2,
+    magic_number: int = 12345,
+    allow_live_trading: bool = False,
+) -> ApplicationConfig:
+    return ApplicationConfig(
+        app_settings=settings,
+        risk_config=make_test_risk_config(),
+        execution_config=ExecutionConfig(
+            allow_live_trading=allow_live_trading,
+            magic_number=magic_number,
+        ),
+        market_data_config=MarketDataConfig(
+            symbol=symbol,
+            price_digits=price_digits,
+        ),
+    )
+
+
 def test_allow_live_trading_is_opt_in(monkeypatch):
     monkeypatch.setenv("ALLOW_LIVE_TRADING", "false")
-    assert ConfigManager().load().app_settings.allow_live_trading is False
+    assert ConfigManager().load().execution_config.allow_live_trading is False
 
     monkeypatch.setenv("ALLOW_LIVE_TRADING", "true")
-    assert ConfigManager().load().app_settings.allow_live_trading is True
+    assert ConfigManager().load().execution_config.allow_live_trading is True
 
 
 def test_config_manager_requires_symbol_when_no_source_provides_it(monkeypatch):
@@ -89,10 +112,10 @@ def test_risk_repository_migrates_legacy_schema_without_losing_data(tmp_path):
     repository.close()
 
 
-def test_app_settings_uses_symbol_from_environment(monkeypatch):
+def test_market_data_config_uses_symbol_from_environment(monkeypatch):
     monkeypatch.setenv("SYMBOL", "XAUUSD.f")
 
-    assert ConfigManager().load().app_settings.symbol == "XAUUSD.f"
+    assert ConfigManager().load().market_data_config.symbol == "XAUUSD.f"
 
 
 def _closed_position(position_id: int, net_pnl: float, hour: int) -> ClosedPositionSummary:
@@ -390,9 +413,6 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
@@ -424,7 +444,7 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
     )
 
     run_once(
-        settings=settings,
+        application_config=_make_application_config(settings),
         connector=connector,
         guard=guard,
         persistence=persistence,
@@ -452,9 +472,6 @@ def test_sync_only_loop_updates_risk_state_without_sending_orders(tmp_path):
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     closed_at = datetime.now(timezone.utc)
     closed = ClosedPositionSummary(
@@ -483,7 +500,7 @@ def test_sync_only_loop_updates_risk_state_without_sending_orders(tmp_path):
         magic=12345,
     )
     run_sync_only(
-        settings=settings,
+        application_config=_make_application_config(settings),
         connector=connector,
         guard=guard,
         logger=logging.getLogger("test-sync-only"),
@@ -514,9 +531,6 @@ def test_sync_only_retries_transient_mt5_errors(
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     account_info = AccountTradingInfo(
         login=123,
@@ -549,7 +563,7 @@ def test_sync_only_retries_transient_mt5_errors(
         magic=12345,
     )
     run_sync_only(
-        settings=settings,
+        application_config=_make_application_config(settings),
         connector=connector,
         guard=guard,
         logger=logging.getLogger("test-sync-only-retry"),
@@ -592,10 +606,6 @@ def test_run_once_requires_live_opt_in_and_verified_account(
         mt5_password="configured",
         mt5_server="demo",
         mt5_path=None,
-        allow_live_trading=allow_live_trading,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
@@ -655,7 +665,10 @@ def test_run_once_requires_live_opt_in_and_verified_account(
     )
 
     run_once(
-        settings=settings,
+        application_config=_make_application_config(
+            settings,
+            allow_live_trading=allow_live_trading,
+        ),
         connector=connector,
         guard=guard,
         persistence=persistence,
@@ -678,9 +691,6 @@ def test_run_once_blocks_when_history_is_not_synced(tmp_path):
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
@@ -716,7 +726,7 @@ def test_run_once_blocks_when_history_is_not_synced(tmp_path):
     )
 
     run_once(
-        settings=settings,
+        application_config=_make_application_config(settings),
         connector=connector,
         guard=guard,
         persistence=persistence,
@@ -745,9 +755,6 @@ def test_run_once_does_not_send_when_mt5_state_cannot_be_read(
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
@@ -786,7 +793,7 @@ def test_run_once_does_not_send_when_mt5_state_cannot_be_read(
 
     with pytest.raises(RuntimeError):
         run_once(
-            settings=settings,
+            application_config=_make_application_config(settings),
             connector=connector,
             guard=guard,
             persistence=persistence,
@@ -820,9 +827,6 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
-        price_digits=2,
-        magic_number=12345,
     )
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
@@ -879,7 +883,7 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
     if outcome == "exception":
         with pytest.raises(RuntimeError, match="response lost"):
             run_once(
-                settings=settings,
+                application_config=_make_application_config(settings),
                 connector=connector,
                 guard=first_guard,
                 persistence=first_store,
@@ -888,7 +892,7 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
             )
     else:
         run_once(
-            settings=settings,
+            application_config=_make_application_config(settings),
             connector=connector,
             guard=first_guard,
             persistence=first_store,
@@ -906,7 +910,7 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
         margin_calculator=connector.calculate_required_margin,
     )
     run_once(
-        settings=settings,
+        application_config=_make_application_config(settings),
         connector=connector,
         guard=restarted_guard,
         persistence=restarted_store,

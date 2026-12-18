@@ -1,4 +1,4 @@
-from .models import SymbolInfo
+from .models import MarketDataConfig, SymbolInfo
 from .ports import MarketDataProvider
 
-__all__ = ["MarketDataProvider", "SymbolInfo"]
+__all__ = ["MarketDataConfig", "MarketDataProvider", "SymbolInfo"]

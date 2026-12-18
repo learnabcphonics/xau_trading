@@ -17,7 +17,8 @@ from src.execution import (
     TradeIntent,
 )
 from src.market_data import MarketDataProvider
-import src.core.adapters.mt5_connector as mt5_connector_module
+import src.core.adapters.mt5_execution as mt5_execution_module
+import src.core.adapters.mt5_session as mt5_session_module
 
 @dataclass
 class _DummyAccount:
@@ -109,6 +110,8 @@ class _FakeMT5Module:
 
     def __init__(self) -> None:
         self.connected = False
+        self.initialize_calls = 0
+        self.shutdown_calls = 0
         self.sent_requests: list[dict[str, Any]] = []
         self.positions: list[_DummyPosition] = []
         self.positions_error = False
@@ -125,10 +128,12 @@ class _FakeMT5Module:
         self.tick_time_increment_msc = 0
 
     def initialize(self, **kwargs: Any) -> bool:
+        self.initialize_calls += 1
         self.connected = True
         return True
 
     def shutdown(self) -> None:
+        self.shutdown_calls += 1
         self.connected = False
 
     def terminal_info(self) -> object | None:
@@ -231,13 +236,14 @@ def fake_mt5(monkeypatch: pytest.MonkeyPatch) -> _FakeMT5Module:
     mod.order_calc_margin = fake.order_calc_margin  # type: ignore[attr-defined]
     mod.order_send = fake.order_send  # type: ignore[attr-defined]
 
-    monkeypatch.setattr(mt5_connector_module, "mt5", mod)
+    monkeypatch.setattr(mt5_session_module, "mt5", mod)
     return fake
 
 
 def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     conn = MT5Connector()
     assert conn.connect() is True
+    assert fake_mt5.initialize_calls == 1
     assert conn.is_connected() is True
     assert conn.get_account_metrics() == (1000.0, 995.88)
     assert conn.get_free_margin() == 900.0
@@ -250,6 +256,7 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     assert spec.ask == 3680.47
 
     conn.shutdown()
+    assert fake_mt5.shutdown_calls == 1
     assert conn.is_connected() is False
 
 
@@ -541,7 +548,7 @@ def test_closed_history_fails_closed_when_reference_tick_does_not_advance(
     fake_mt5.tick_time_msc = int(
         (datetime.now(timezone.utc) - timedelta(hours=1)).timestamp() * 1000
     )
-    monkeypatch.setattr(mt5_connector_module.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(mt5_execution_module.time, "sleep", lambda _seconds: None)
     conn = MT5Connector(history_reference_symbol="XAUUSD.f")
     conn.connect()
 
@@ -571,7 +578,7 @@ def test_closed_history_waits_for_a_later_reference_tick(
             fake_mt5.tick_time_msc += 1000
 
     monkeypatch.setattr(
-        mt5_connector_module.time, "sleep", advance_tick_after_delay
+        mt5_execution_module.time, "sleep", advance_tick_after_delay
     )
     conn = MT5Connector(history_reference_symbol="XAUUSD.f", clock=clock)
     conn.connect()
@@ -597,7 +604,7 @@ def test_get_closed_positions_by_magic_raises_when_history_query_fails(
 ) -> None:
     conn = MT5Connector()
     assert conn.connect() is True
-    mt5_connector_module.mt5.history_deals_get = lambda *_args: None  # type: ignore[attr-defined]
+    mt5_session_module.mt5.history_deals_get = lambda *_args: None  # type: ignore[attr-defined]
 
     with pytest.raises(RuntimeError, match="Không thể lấy lịch sử deal"):
         conn.get_closed_positions_by_magic(

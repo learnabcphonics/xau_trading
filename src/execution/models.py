@@ -5,6 +5,12 @@ from enum import Enum
 from typing import Optional
 
 
+@dataclass(frozen=True)
+class ExecutionConfig:
+    allow_live_trading: bool
+    magic_number: int
+
+
 class OrderSide(str, Enum):
     BUY = "BUY"
     SELL = "SELL"

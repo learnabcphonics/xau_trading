@@ -4,6 +4,8 @@ from dataclasses import MISSING, fields
 import math
 from typing import Any, Mapping, get_args, get_type_hints
 
+from src.execution import ExecutionConfig
+from src.market_data import MarketDataConfig
 from src.risk.models import RiskConfig
 from .exceptions import ConfigValidationError
 from .settings import AppSettings
@@ -25,11 +27,17 @@ def validate_required_fields(
 
     if not missing:
         return
-    if config_type is AppSettings and "symbol" in missing:
+    if config_type is MarketDataConfig and "symbol" in missing:
         raise ConfigValidationError("SYMBOL phải được cấu hình.")
     if config_type is RiskConfig:
         raise ConfigValidationError(
             "Thiếu cấu hình Risk bắt buộc: " + ", ".join(sorted(missing)) + "."
+        )
+    if config_type is ExecutionConfig:
+        raise ConfigValidationError(
+            "Thiếu cấu hình Execution bắt buộc: "
+            + ", ".join(sorted(missing))
+            + "."
         )
     raise ConfigValidationError(
         f"Thiếu cấu hình bắt buộc trong {section}: " + ", ".join(sorted(missing)) + "."
@@ -37,14 +45,20 @@ def validate_required_fields(
 
 
 def validate_app_settings(settings: AppSettings) -> None:
-    if not settings.symbol.strip():
-        raise ConfigValidationError("SYMBOL phải được cấu hình.")
     if settings.mt5_login is not None and settings.mt5_login <= 0:
         raise ConfigValidationError("mt5_login phải lớn hơn 0.")
-    if settings.price_digits is not None and settings.price_digits < 0:
-        raise ConfigValidationError("price_digits không được âm.")
-    if settings.magic_number < 0:
-        raise ConfigValidationError("magic_number không được âm.")
+
+
+def validate_execution_config(config: ExecutionConfig) -> None:
+    if config.magic_number < 0:
+        raise ConfigValidationError("execution.magic_number không được âm.")
+
+
+def validate_market_data_config(config: MarketDataConfig) -> None:
+    if not config.symbol.strip():
+        raise ConfigValidationError("market_data.symbol phải được cấu hình.")
+    if config.price_digits is not None and config.price_digits < 0:
+        raise ConfigValidationError("market_data.price_digits không được âm.")
 
 
 def validate_risk_config(config: RiskConfig) -> None:

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
+from src.execution import ExecutionConfig
+from src.market_data import MarketDataConfig
 from src.risk.models import RiskConfig
 from .converters import convert_mapping
 from .exceptions import ConfigValidationError
@@ -13,6 +15,8 @@ from .loader import ConfigLoader
 from .settings import AppSettings
 from .validators import (
     validate_app_settings,
+    validate_execution_config,
+    validate_market_data_config,
     validate_required_fields,
     validate_risk_config,
 )
@@ -22,6 +26,8 @@ from .validators import (
 class ApplicationConfig:
     app_settings: AppSettings
     risk_config: RiskConfig
+    execution_config: ExecutionConfig
+    market_data_config: MarketDataConfig
 
 
 class SecretProvider(Protocol):
@@ -32,7 +38,18 @@ class SecretProvider(Protocol):
 
 _APP_SETTING_NAMES = {field.name.upper(): field.name for field in fields(AppSettings)}
 _RISK_SETTING_NAMES = {field.name.upper(): field.name for field in fields(RiskConfig)}
-_SETTING_NAMES = {**_APP_SETTING_NAMES, **_RISK_SETTING_NAMES}
+_EXECUTION_SETTING_NAMES = {
+    field.name.upper(): field.name for field in fields(ExecutionConfig)
+}
+_MARKET_DATA_SETTING_NAMES = {
+    field.name.upper(): field.name for field in fields(MarketDataConfig)
+}
+_SETTING_NAMES = {
+    **_APP_SETTING_NAMES,
+    **_RISK_SETTING_NAMES,
+    **_EXECUTION_SETTING_NAMES,
+    **_MARKET_DATA_SETTING_NAMES,
+}
 _SETTING_NAMES.update(
     {
         "SOFT_DAILY_LOSS_PCT": "max_daily_loss_pct",
@@ -47,18 +64,18 @@ _SETTING_NAMES.update(
 )
 _RISK_FIELD_NAMES = {field.name for field in fields(RiskConfig)}
 _APP_FIELD_NAMES = {field.name for field in fields(AppSettings)}
+_EXECUTION_FIELD_NAMES = {field.name for field in fields(ExecutionConfig)}
+_MARKET_DATA_FIELD_NAMES = {field.name for field in fields(MarketDataConfig)}
 _SECTION_ALIASES = {
     **{f"risk.{name}": name for name in _RISK_FIELD_NAMES},
+    **{f"execution.{name}": name for name in _EXECUTION_FIELD_NAMES},
+    **{f"market_data.{name}": name for name in _MARKET_DATA_FIELD_NAMES},
     "mt5.login": "mt5_login",
     "mt5.password": "mt5_password",
     "mt5.server": "mt5_server",
     "mt5.path": "mt5_path",
     "risk.daily_loss_pct": "max_daily_loss_pct",
     "risk.base_risk_pct": "risk_per_trade_pct",
-    "execution.allow_live_trading": "allow_live_trading",
-    "execution.magic_number": "magic_number",
-    "market_data.symbol": "symbol",
-    "market_data.price_digits": "price_digits",
 }
 
 
@@ -123,15 +140,41 @@ class ConfigManager:
         risk_values = {
             key: value for key, value in values.items() if key in _RISK_FIELD_NAMES
         }
+        execution_values = {
+            key: value
+            for key, value in values.items()
+            if key in _EXECUTION_FIELD_NAMES
+        }
+        market_data_values = {
+            key: value
+            for key, value in values.items()
+            if key in _MARKET_DATA_FIELD_NAMES
+        }
         validate_required_fields(app_values, AppSettings, "application")
+        validate_required_fields(
+            market_data_values, MarketDataConfig, "market_data"
+        )
         validate_required_fields(risk_values, RiskConfig, "Risk")
+        validate_required_fields(
+            execution_values, ExecutionConfig, "Execution"
+        )
         app_settings = AppSettings(**convert_mapping(app_values, AppSettings, "app"))
         risk_config = RiskConfig(**convert_mapping(risk_values, RiskConfig, "risk"))
+        execution_config = ExecutionConfig(
+            **convert_mapping(execution_values, ExecutionConfig, "execution")
+        )
+        market_data_config = MarketDataConfig(
+            **convert_mapping(market_data_values, MarketDataConfig, "market_data")
+        )
         validate_app_settings(app_settings)
         validate_risk_config(risk_config)
+        validate_execution_config(execution_config)
+        validate_market_data_config(market_data_config)
         return ApplicationConfig(
             app_settings=app_settings,
             risk_config=risk_config,
+            execution_config=execution_config,
+            market_data_config=market_data_config,
         )
 
     def _merge_yaml(self, values: dict[str, Any], path: Path) -> None:

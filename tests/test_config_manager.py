@@ -28,6 +28,24 @@ def _write_risk_yaml(
     )
 
 
+def _write_execution_yaml(
+    config_dir,
+    overrides: dict[str, object] | None = None,
+    missing: tuple[str, ...] = (),
+) -> None:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    canonical_config = Path(__file__).resolve().parents[1] / "config" / "execution.yaml"
+    values = yaml.safe_load(canonical_config.read_text(encoding="utf-8"))["execution"]
+    for key in missing:
+        values.pop(key)
+    if overrides:
+        values.update(overrides)
+    (config_dir / "execution.yaml").write_text(
+        yaml.safe_dump({"execution": values}, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
 def test_config_manager_merges_sources_by_precedence(tmp_path):
     config_dir = tmp_path / "config"
     environments_dir = config_dir / "environments"
@@ -37,6 +55,7 @@ def test_config_manager_merges_sources_by_precedence(tmp_path):
         encoding="utf-8",
     )
     _write_risk_yaml(config_dir, {"max_daily_loss_pct": 2.5})
+    _write_execution_yaml(config_dir)
     (environments_dir / "testing.yaml").write_text(
         "risk:\n  max_daily_loss_pct: 4\n", encoding="utf-8"
     )
@@ -52,16 +71,18 @@ def test_config_manager_merges_sources_by_precedence(tmp_path):
         secret_provider=TestSecrets(),
     ).load(cli_overrides={"risk": {"max_daily_loss_pct": 6}})
 
-    assert config.app_settings.symbol == "XAUUSD"
+    assert config.market_data_config.symbol == "XAUUSD"
     assert config.app_settings.mt5_password == "secret-password"
     assert config.risk_config.max_daily_loss_pct == 6
 
 
-def test_default_config_loads_risk_yaml_values():
+def test_default_config_loads_domain_yaml_values():
     config = ConfigManager(environ={}).load()
 
-    assert config.app_settings.symbol == "XAUUSD.f"
-    assert config.app_settings.allow_live_trading is False
+    assert config.market_data_config.symbol == "XAUUSD.f"
+    assert config.market_data_config.price_digits is None
+    assert config.execution_config.allow_live_trading is False
+    assert config.execution_config.magic_number == 202612
     assert asdict(config.risk_config) == {
         "risk_per_trade_pct": 0.5,
         "max_daily_loss_pct": 2.0,
@@ -82,17 +103,22 @@ def test_default_config_loads_risk_yaml_values():
     }
 
 
-def test_config_manager_converts_environment_risk_values():
+def test_config_manager_converts_environment_domain_and_risk_values():
     config = ConfigManager(
         environ={
-            "SYMBOL": "XAUUSD.f",
-            "ALLOW_LIVE_TRADING": "false",
+            "SYMBOL": "EURUSD",
+            "PRICE_DIGITS": "3",
+            "ALLOW_LIVE_TRADING": "true",
+            "MAGIC_NUMBER": "12345",
             "MAX_CONSECUTIVE_LOSSES": "6",
             "RISK_BLOCK_WHEN_HISTORY_UNSYNCED": "true",
         },
     ).load()
 
-    assert config.app_settings.allow_live_trading is False
+    assert config.market_data_config.symbol == "EURUSD"
+    assert config.market_data_config.price_digits == 3
+    assert config.execution_config.allow_live_trading is True
+    assert config.execution_config.magic_number == 12345
     assert config.risk_config.max_consecutive_losses == 6
     assert config.risk_config.block_when_history_unsynced is True
 
@@ -109,6 +135,7 @@ def test_config_manager_rejects_missing_risk_parameter(tmp_path):
         "market_data:\n  symbol: XAUUSD.f\n", encoding="utf-8"
     )
     _write_risk_yaml(tmp_path, missing=("fallback_lot",))
+    _write_execution_yaml(tmp_path)
 
     with pytest.raises(
         ConfigValidationError,
@@ -122,12 +149,43 @@ def test_config_manager_rejects_extra_risk_parameter(tmp_path):
         "market_data:\n  symbol: XAUUSD.f\n", encoding="utf-8"
     )
     _write_risk_yaml(tmp_path, {"unrecognized_limit": 1})
+    _write_execution_yaml(tmp_path)
 
     with pytest.raises(
         ConfigValidationError,
         match="Không nhận diện được cấu hình: risk.unrecognized_limit",
     ):
         ConfigManager(config_dir=tmp_path, environ={}).load()
+
+
+def test_config_manager_rejects_missing_execution_parameter(tmp_path):
+    (tmp_path / "market_data.yaml").write_text(
+        "market_data:\n  symbol: XAUUSD.f\n", encoding="utf-8"
+    )
+    _write_risk_yaml(tmp_path)
+    _write_execution_yaml(tmp_path, missing=("magic_number",))
+
+    with pytest.raises(
+        ConfigValidationError,
+        match="Thiếu cấu hình Execution bắt buộc: magic_number",
+    ):
+        ConfigManager(config_dir=tmp_path, environ={}).load()
+
+
+@pytest.mark.parametrize(
+    ("section", "values", "message"),
+    [
+        ("execution", {"magic_number": -1}, "execution.magic_number"),
+        ("market_data", {"price_digits": -1}, "market_data.price_digits"),
+    ],
+)
+def test_config_manager_validates_execution_and_market_data_values(
+    section: str,
+    values: dict[str, object],
+    message: str,
+):
+    with pytest.raises(ConfigValidationError, match=message):
+        ConfigManager(environ={}).load(cli_overrides={section: values})
 
 
 def test_config_manager_rejects_unknown_yaml_keys(tmp_path):

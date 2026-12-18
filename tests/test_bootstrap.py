@@ -5,6 +5,8 @@ from unittest.mock import Mock
 from src.bootstrap import application
 from src.core.config.manager import ApplicationConfig
 from src.core.config.settings import AppSettings
+from src.execution import ExecutionConfig
+from src.market_data import MarketDataConfig
 from tests.risk_config_helpers import make_test_risk_config
 
 
@@ -14,9 +16,16 @@ def test_build_container_composes_dependencies_and_closes_them(monkeypatch):
         mt5_password=None,
         mt5_server="demo",
         mt5_path=None,
-        symbol="XAUUSD.f",
     )
-    config = ApplicationConfig(settings, make_test_risk_config())
+    config = ApplicationConfig(
+        app_settings=settings,
+        risk_config=make_test_risk_config(),
+        execution_config=ExecutionConfig(
+            allow_live_trading=False,
+            magic_number=202612,
+        ),
+        market_data_config=MarketDataConfig(symbol="XAUUSD.f"),
+    )
     config_manager = Mock()
     config_manager.load.return_value = config
     logger = Mock()
@@ -43,14 +52,17 @@ def test_build_container_composes_dependencies_and_closes_them(monkeypatch):
     assert container.persistence is persistence
     assert container.guard is guard
     assert connector_factory.call_args.kwargs["clock"] is container.clock
+    assert connector_factory.call_args.kwargs["allow_live_trading"] is False
+    assert connector_factory.call_args.kwargs["history_reference_symbol"] == "XAUUSD.f"
     assert repository_factory.call_args.kwargs["clock"] is container.clock
     persistence.import_legacy_account_state.assert_called_once_with(
         state_path=settings.state_file,
         account_key="demo:123",
-        magic=settings.magic_number,
+        magic=config.execution_config.magic_number,
     )
     guard_factory.assert_called_once()
     assert guard_factory.call_args.kwargs["clock"] is container.clock
+    assert guard_factory.call_args.kwargs["magic"] == config.execution_config.magic_number
 
     container.close()
 
@@ -60,14 +72,18 @@ def test_build_container_composes_dependencies_and_closes_them(monkeypatch):
 
 def test_build_container_does_not_create_persistence_when_connect_fails(monkeypatch):
     config = ApplicationConfig(
-        AppSettings(
+        app_settings=AppSettings(
             mt5_login=123,
             mt5_password=None,
             mt5_server="demo",
             mt5_path=None,
-            symbol="XAUUSD.f",
         ),
-        make_test_risk_config(),
+        risk_config=make_test_risk_config(),
+        execution_config=ExecutionConfig(
+            allow_live_trading=False,
+            magic_number=202612,
+        ),
+        market_data_config=MarketDataConfig(symbol="XAUUSD.f"),
     )
     config_manager = Mock()
     config_manager.load.return_value = config

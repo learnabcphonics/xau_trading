@@ -18,6 +18,8 @@ def build_container(log_dir: str = "logs") -> Optional[ApplicationContainer]:
     logger = setup_logger(log_dir)
     application_config = ConfigManager().load()
     settings = application_config.app_settings
+    execution_config = application_config.execution_config
+    market_data_config = application_config.market_data_config
     clock = SystemClock()
 
     connector = MT5Connector(
@@ -25,8 +27,8 @@ def build_container(log_dir: str = "logs") -> Optional[ApplicationContainer]:
         password=settings.mt5_password,
         server=settings.mt5_server,
         path=settings.mt5_path,
-        allow_live_trading=settings.allow_live_trading,
-        history_reference_symbol=settings.symbol,
+        allow_live_trading=execution_config.allow_live_trading,
+        history_reference_symbol=market_data_config.symbol,
         clock=clock,
     )
     if not connector.connect():
@@ -42,13 +44,13 @@ def build_container(log_dir: str = "logs") -> Optional[ApplicationContainer]:
         persistence.import_legacy_account_state(
             state_path=settings.state_file,
             account_key=account_key,
-            magic=settings.magic_number,
+            magic=execution_config.magic_number,
         )
         guard = RiskGuard(
             config=application_config.risk_config,
             persistence=persistence,
             account_key=account_key,
-            magic=settings.magic_number,
+            magic=execution_config.magic_number,
             margin_calculator=connector.calculate_required_margin,
             clock=clock,
         )
