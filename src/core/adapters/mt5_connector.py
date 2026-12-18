@@ -12,7 +12,7 @@ from src.execution import (
     PositionCloseResult,
     TradeIntent,
 )
-from src.market_data import SymbolInfo
+from src.market_data import Candle, SymbolInfo, Timeframe
 
 from .base import BaseBrokerConnector
 from .mt5_execution import MT5ExecutionAdapter
@@ -45,7 +45,7 @@ class MT5Connector(BaseBrokerConnector):
             server=server,
             path=path,
         )
-        self._market_data = MT5MarketDataAdapter(self._session)
+        self._market_data = MT5MarketDataAdapter(self._session, clock=self.clock)
         self._execution = MT5ExecutionAdapter(
             session=self._session,
             market_data=self._market_data,
@@ -79,6 +79,27 @@ class MT5Connector(BaseBrokerConnector):
 
     def get_symbol_info(self, symbol: str) -> SymbolInfo:
         return self._market_data.get_symbol_info(symbol)
+
+    def get_candles(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> list[Candle]:
+        return self._market_data.get_candles(
+            symbol=symbol,
+            timeframe=timeframe,
+            from_utc=from_utc,
+            to_utc=to_utc,
+        )
+
+    def get_oldest_candle_time(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+    ) -> Optional[datetime]:
+        return self._market_data.get_oldest_candle_time(symbol, timeframe)
 
     def send_market_order(
         self,

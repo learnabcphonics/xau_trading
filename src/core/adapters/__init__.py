@@ -14,12 +14,13 @@ from src.execution import (
     PositionCloseResult,
     TradeIntent,
 )
-from src.market_data import SymbolInfo
+from src.market_data import Candle, SymbolInfo, Timeframe
 
 __all__ = [
     "AccountTradeMode",
     "AccountTradingInfo",
     "BaseBrokerConnector",
+    "Candle",
     "ClosedPositionSummary",
     "MT5Connector",
     "OpenPositionInfo",
@@ -27,5 +28,6 @@ __all__ = [
     "OrderSide",
     "PositionCloseResult",
     "SymbolInfo",
+    "Timeframe",
     "TradeIntent",
 ]

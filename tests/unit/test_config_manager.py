@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -103,6 +104,7 @@ def test_default_config_loads_domain_yaml_values():
 
     assert config.market_data_config.symbol == "XAUUSD.f"
     assert config.market_data_config.price_digits is None
+    assert config.market_data_config.calendar is None
     assert config.execution_config.allow_live_trading is False
     assert config.execution_config.magic_number == 202612
     assert config.app_settings.risk_state_db == "data/state/risk_state.sqlite3"
@@ -124,6 +126,54 @@ def test_default_config_loads_domain_yaml_values():
         "include_unrealized_in_daily_loss": False,
         "block_when_history_unsynced": False,
     }
+
+
+def test_config_manager_parses_market_data_calendar_from_yaml(tmp_path):
+    _write_market_data_yaml(
+        tmp_path,
+        {
+            "calendar": {
+                "timezone": "UTC",
+                "weekly_sessions": [
+                    {"weekday": "monday", "open": "09:00", "close": "17:00"}
+                ],
+                "holidays": ["2026-12-25"],
+            }
+        },
+    )
+    _write_risk_yaml(tmp_path)
+    _write_execution_yaml(tmp_path)
+
+    calendar = (
+        ConfigManager(config_dir=tmp_path, environ={})
+        .load()
+        .market_data_config.calendar
+    )
+
+    assert calendar is not None
+    assert calendar.timezone == "UTC"
+    assert calendar.weekly_sessions[0].weekday == 0
+    assert calendar.holidays == {date(2026, 12, 25)}
+
+
+def test_config_manager_rejects_unknown_market_data_calendar_fields(tmp_path):
+    _write_market_data_yaml(
+        tmp_path,
+        {
+            "calendar": {
+                "timezone": "UTC",
+                "weekly_sessions": [
+                    {"weekday": "monday", "open": "09:00", "close": "17:00"}
+                ],
+                "unexpected": True,
+            }
+        },
+    )
+    _write_risk_yaml(tmp_path)
+    _write_execution_yaml(tmp_path)
+
+    with pytest.raises(ConfigValidationError, match="calendar không nhận diện được"):
+        ConfigManager(config_dir=tmp_path, environ={}).load()
 
 
 def test_config_manager_converts_application_environment_values():

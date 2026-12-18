@@ -5,7 +5,7 @@ import math
 from typing import Any, Mapping, get_args, get_type_hints
 
 from src.execution import ExecutionConfig
-from src.market_data import MarketDataConfig
+from src.market_data import MarketDataConfig, TradingCalendarConfig
 from src.risk.models import RiskConfig
 from .exceptions import ConfigValidationError
 from .settings import AppSettings
@@ -59,6 +59,10 @@ def validate_market_data_config(config: MarketDataConfig) -> None:
         raise ConfigValidationError("market_data.symbol phải được cấu hình.")
     if config.price_digits is not None and config.price_digits < 0:
         raise ConfigValidationError("market_data.price_digits không được âm.")
+    if config.calendar is not None and not isinstance(
+        config.calendar, TradingCalendarConfig
+    ):
+        raise ConfigValidationError("market_data.calendar không hợp lệ.")
 
 
 def validate_risk_config(config: RiskConfig) -> None:

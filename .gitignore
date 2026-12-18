@@ -5,5 +5,6 @@ __pycache__/
 venv/
 .env
 data/state/
+data/market/market_data.sqlite3*
 logs/
 .pytest_cache/

@@ -12,6 +12,7 @@ from src.risk.models import RiskConfig
 from .converters import convert_mapping
 from .exceptions import ConfigValidationError
 from .loader import ConfigLoader
+from .market_data_calendar import parse_market_data_calendar
 from .settings import AppSettings
 from .validators import (
     validate_app_settings,
@@ -160,6 +161,10 @@ class ConfigManager:
             for key, value in values.items()
             if key in _MARKET_DATA_FIELD_NAMES
         }
+        if "calendar" in market_data_values:
+            market_data_values["calendar"] = parse_market_data_calendar(
+                market_data_values["calendar"]
+            )
         validate_required_fields(app_values, AppSettings, "application")
         validate_required_fields(
             market_data_values, MarketDataConfig, "market_data"
@@ -217,13 +222,14 @@ def _normalize_mapping(source: Mapping[str, Any]) -> dict[str, Any]:
             if not isinstance(key, str):
                 raise ConfigValidationError("Tên cấu hình phải là chuỗi.")
             path = f"{prefix}.{key.strip().lower()}" if prefix else key.strip().lower()
+            canonical_key = _canonical_key(path)
+            if canonical_key is not None:
+                flattened[canonical_key] = value
+                continue
             if isinstance(value, Mapping):
                 visit(value, path)
                 continue
-            canonical_key = _canonical_key(path)
-            if canonical_key is None:
-                raise ConfigValidationError(f"Không nhận diện được cấu hình: {path}.")
-            flattened[canonical_key] = value
+            raise ConfigValidationError(f"Không nhận diện được cấu hình: {path}.")
 
     visit(source)
     return flattened

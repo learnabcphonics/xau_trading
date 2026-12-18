@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import sys
 import types
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +19,9 @@ from src.execution import (
     TradeIntent,
 )
 from src.market_data import MarketDataProvider
+from src.market_data import Candle, Timeframe
 import src.core.adapters.mt5_execution as mt5_execution_module
+import src.core.adapters.mt5_market_data as mt5_market_data_module
 import src.core.adapters.mt5_session as mt5_session_module
 
 @dataclass
@@ -108,6 +111,14 @@ class _FakeMT5Module:
     DEAL_ENTRY_IN = 0
     DEAL_ENTRY_OUT = 1
     DEAL_ENTRY_INOUT = 2
+    TIMEFRAME_M1 = 1
+    TIMEFRAME_M5 = 5
+    TIMEFRAME_M15 = 15
+    TIMEFRAME_M30 = 30
+    TIMEFRAME_H1 = 60
+    TIMEFRAME_H4 = 240
+    TIMEFRAME_D1 = 1440
+    TIMEFRAME_W1 = 10080
 
     def __init__(self) -> None:
         self.connected = False
@@ -125,9 +136,13 @@ class _FakeMT5Module:
         self.margin_calculations: list[tuple[int, str, float, float]] = []
         self.history_query_ranges: list[tuple[datetime, datetime]] = []
         self.history_position_queries: list[int] = []
+        self.rate_position_requests: list[tuple[str, int, int, int]] = []
         self.tick_time_msc = 0
         self.tick_time_increment_msc = 0
         self.symbol_digits = 2
+        self.rates: list[dict[str, Any]] | None = []
+        self.rates_requests: list[tuple[str, int, datetime, datetime]] = []
+        self.maxbars = 100_000
 
     def initialize(self, **kwargs: Any) -> bool:
         self.initialize_calls += 1
@@ -139,7 +154,7 @@ class _FakeMT5Module:
         self.connected = False
 
     def terminal_info(self) -> object | None:
-        return object() if self.connected else None
+        return SimpleNamespace(maxbars=self.maxbars) if self.connected else None
 
     def last_error(self) -> tuple[int, str]:
         return (1, "positions unavailable") if self.positions_error else (0, "No error")
@@ -157,6 +172,36 @@ class _FakeMT5Module:
         tick_time_msc = self.tick_time_msc
         self.tick_time_msc += self.tick_time_increment_msc
         return _DummyTick(time_msc=tick_time_msc)
+
+    def copy_rates_range(
+        self,
+        symbol: str,
+        timeframe: int,
+        date_from: datetime,
+        date_to: datetime,
+    ) -> list[dict[str, Any]] | None:
+        self.rates_requests.append((symbol, timeframe, date_from, date_to))
+        return self.rates
+
+    def copy_rates_from_pos(
+        self,
+        symbol: str,
+        timeframe: int,
+        start_pos: int,
+        count: int,
+    ) -> list[dict[str, Any]] | None:
+        self.rate_position_requests.append(
+            (symbol, timeframe, start_pos, count)
+        )
+        if self.rates is None:
+            return None
+        newest_first = sorted(
+            self.rates,
+            key=lambda rate: rate["time"],
+            reverse=True,
+        )
+        page = newest_first[start_pos : start_pos + count]
+        return list(reversed(page))
 
     def positions_get(
         self,
@@ -233,6 +278,7 @@ def fake_mt5(monkeypatch: pytest.MonkeyPatch) -> _FakeMT5Module:
     mod.symbol_select = fake.symbol_select  # type: ignore[attr-defined]
     mod.symbol_info = fake.symbol_info  # type: ignore[attr-defined]
     mod.symbol_info_tick = fake.symbol_info_tick  # type: ignore[attr-defined]
+    mod.copy_rates_range = fake.copy_rates_range  # type: ignore[attr-defined]
     mod.positions_get = fake.positions_get  # type: ignore[attr-defined]
     mod.history_deals_get = fake.history_deals_get  # type: ignore[attr-defined]
     mod.order_calc_margin = fake.order_calc_margin  # type: ignore[attr-defined]
@@ -295,6 +341,250 @@ def test_market_data_preserves_zero_digit_precision(
     assert conn.connect() is True
 
     assert conn.get_symbol_info("INDEX").digits == 0
+
+
+def _rate(open_time: datetime, price: float = 100.0) -> dict[str, Any]:
+    return {
+        "time": int(open_time.timestamp()),
+        "open": price,
+        "high": price + 1,
+        "low": price - 1,
+        "close": price + 0.5,
+        "tick_volume": 10,
+        "spread": 2,
+        "real_volume": 0,
+    }
+
+
+def test_get_candles_normalizes_utc_sorts_and_excludes_incomplete_bar(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    now_utc = datetime(2026, 12, 18, 0, 2, 30, tzinfo=timezone.utc)
+    clock = SimulationClock(now_utc)
+    fake_mt5.rates = [
+        _rate(datetime(2026, 12, 18, 0, 2, tzinfo=timezone.utc)),
+        _rate(datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc)),
+        _rate(datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)),
+    ]
+    conn = MT5Connector(clock=clock)
+    assert conn.connect() is True
+    start = datetime(2026, 12, 18, 2, 0, tzinfo=timezone(timedelta(hours=2)))
+    end = datetime(2026, 12, 18, 2, 3, tzinfo=timezone(timedelta(hours=2)))
+
+    candles = conn.get_candles("XAUUSD.f", Timeframe.M1, start, end)
+
+    assert [candle.open_time_utc for candle in candles] == [
+        datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc),
+        datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc),
+    ]
+    assert all(isinstance(candle, Candle) for candle in candles)
+    assert fake_mt5.rates_requests == [
+        (
+            "XAUUSD.f",
+            fake_mt5.TIMEFRAME_M1,
+            datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc),
+            datetime(2026, 12, 18, 0, 3, tzinfo=timezone.utc),
+        )
+    ]
+    conn.shutdown()
+
+
+def test_get_candles_returns_empty_when_mt5_has_no_history(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.rates = []
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    candles = conn.get_candles(
+        "XAUUSD.f",
+        Timeframe.M5,
+        datetime(2026, 12, 17, tzinfo=timezone.utc),
+        datetime(2026, 12, 18, tzinfo=timezone.utc),
+    )
+
+    assert candles == []
+    conn.shutdown()
+
+
+def test_get_oldest_candle_time_scans_mt5_history_in_bounded_pages(
+    fake_mt5: _FakeMT5Module,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mt5_market_data_module, "_HISTORY_SCAN_PAGE_SIZE", 2)
+    open_times = [
+        datetime(2026, 12, 18, minute, tzinfo=timezone.utc)
+        for minute in range(5)
+    ]
+    fake_mt5.rates = [_rate(open_time) for open_time in open_times]
+    fake_mt5.maxbars = 10
+    conn = MT5Connector(
+        clock=SimulationClock(open_times[-1] + timedelta(minutes=1))
+    )
+    assert conn.connect() is True
+
+    oldest = conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1)
+
+    assert oldest == open_times[0]
+    assert fake_mt5.rate_position_requests == [
+        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 0, 2),
+        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 2, 2),
+        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 4, 2),
+    ]
+    conn.shutdown()
+
+
+def test_get_oldest_candle_time_returns_none_if_only_the_current_bar_exists(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    current_open = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
+    fake_mt5.rates = [_rate(current_open)]
+    conn = MT5Connector(clock=SimulationClock(current_open + timedelta(seconds=30)))
+    assert conn.connect() is True
+
+    assert conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1) is None
+    conn.shutdown()
+
+
+def test_get_oldest_candle_time_raises_when_mt5_query_fails(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.rates = None
+    conn = MT5Connector()
+    assert conn.connect() is True
+
+    with pytest.raises(AdapterError, match="Không thể dò lịch sử nến"):
+        conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1)
+    conn.shutdown()
+
+
+def test_get_candles_preserves_market_gaps_without_filling_them(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.rates = [
+        _rate(datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)),
+        _rate(datetime(2026, 12, 18, 0, 5, tzinfo=timezone.utc)),
+    ]
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, 1, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    candles = conn.get_candles(
+        "XAUUSD.f",
+        Timeframe.M1,
+        datetime(2026, 12, 18, tzinfo=timezone.utc),
+        datetime(2026, 12, 18, 0, 10, tzinfo=timezone.utc),
+    )
+
+    assert [candle.open_time_utc.minute for candle in candles] == [0, 5]
+    conn.shutdown()
+
+
+def test_get_candles_excludes_bar_not_closed_by_query_end(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.rates = [
+        _rate(datetime(2026, 12, 18, 0, 0, tzinfo=timezone.utc)),
+        _rate(datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc)),
+    ]
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, 1, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    candles = conn.get_candles(
+        "XAUUSD.f",
+        Timeframe.M1,
+        datetime(2026, 12, 18, tzinfo=timezone.utc),
+        datetime(2026, 12, 18, 0, 1, tzinfo=timezone.utc),
+    )
+
+    assert [candle.open_time_utc for candle in candles] == [
+        datetime(2026, 12, 18, tzinfo=timezone.utc)
+    ]
+    conn.shutdown()
+
+
+def test_get_candles_raises_when_mt5_history_query_fails(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.rates = None
+    conn = MT5Connector()
+    assert conn.connect() is True
+
+    with pytest.raises(AdapterError, match="Không thể lấy dữ liệu nến"):
+        conn.get_candles(
+            "XAUUSD.f",
+            Timeframe.M1,
+            datetime(2026, 12, 17, tzinfo=timezone.utc),
+            datetime(2026, 12, 18, tzinfo=timezone.utc),
+        )
+    conn.shutdown()
+
+
+def test_get_candles_rejects_duplicate_bar_times(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    open_time = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    fake_mt5.rates = [_rate(open_time), _rate(open_time)]
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, 1, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    with pytest.raises(AdapterError, match="nến trùng thời điểm mở"):
+        conn.get_candles(
+            "XAUUSD.f",
+            Timeframe.M1,
+            open_time,
+            datetime(2026, 12, 18, 0, 5, tzinfo=timezone.utc),
+        )
+    conn.shutdown()
+
+
+def test_get_candles_rejects_invalid_ohlc_data(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    invalid_rate = _rate(datetime(2026, 12, 18, tzinfo=timezone.utc))
+    invalid_rate["high"] = 99
+    fake_mt5.rates = [invalid_rate]
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, 1, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    with pytest.raises(AdapterError, match="Dữ liệu nến MT5 không hợp lệ"):
+        conn.get_candles(
+            "XAUUSD.f",
+            Timeframe.M1,
+            datetime(2026, 12, 18, tzinfo=timezone.utc),
+            datetime(2026, 12, 18, 0, 5, tzinfo=timezone.utc),
+        )
+    conn.shutdown()
+
+
+def test_get_candles_rejects_fractional_volume(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    invalid_rate = _rate(datetime(2026, 12, 18, tzinfo=timezone.utc))
+    invalid_rate["tick_volume"] = 1.5
+    fake_mt5.rates = [invalid_rate]
+    conn = MT5Connector(
+        clock=SimulationClock(datetime(2026, 12, 18, 1, tzinfo=timezone.utc))
+    )
+    assert conn.connect() is True
+
+    with pytest.raises(AdapterError, match="tick_volume must be a non-negative integer"):
+        conn.get_candles(
+            "XAUUSD.f",
+            Timeframe.M1,
+            datetime(2026, 12, 18, tzinfo=timezone.utc),
+            datetime(2026, 12, 18, 0, 5, tzinfo=timezone.utc),
+        )
+    conn.shutdown()
 
 
 @pytest.mark.parametrize(
