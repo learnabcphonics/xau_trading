@@ -6,15 +6,15 @@ from typing import Optional
 
 import pytest
 
-from src.core.adapters.base import (
+from src.execution import (
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderSide,
-    SymbolInfo,
     TradeIntent,
 )
 from src.core.adapters.mt5_connector import MT5Connector
 from src.core.time import SimulationClock
+from src.market_data import SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence

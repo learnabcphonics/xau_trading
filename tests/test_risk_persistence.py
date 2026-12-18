@@ -9,20 +9,20 @@ from unittest.mock import Mock
 
 import pytest
 
-from src.core.adapters.base import (
+from src.execution import (
     AccountTradeMode,
     AccountTradingInfo,
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderExecutionResult,
     OrderSide,
-    SymbolInfo,
     TradeIntent,
 )
 from main import run_once, run_sync_only
 from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
 from src.core.time import SimulationClock
+from src.market_data import SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence

@@ -8,17 +8,19 @@ from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
 
 from .base import (
+    BaseBrokerConnector,
+)
+from src.execution import (
     AccountTradeMode,
     AccountTradingInfo,
-    BaseBrokerConnector,
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderExecutionResult,
     OrderSide,
     PositionCloseResult,
-    SymbolInfo,
     TradeIntent,
 )
+from src.market_data import SymbolInfo
 from src.core.time import Clock, SystemClock, ensure_utc
 
 _REFERENCE_TICK_POLL_SECONDS = 0.25

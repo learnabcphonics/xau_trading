@@ -9,7 +9,7 @@ import sqlite3
 from typing import Optional
 from uuid import uuid4
 
-from src.core.adapters.base import ClosedPositionSummary, TradeIntent
+from src.execution import ClosedPositionSummary, TradeIntent
 from src.core.database import SQLiteDatabase
 from ..models import RiskConfig, RiskDecision
 from src.core.time import Clock, SystemClock, ensure_utc, utc_date_key

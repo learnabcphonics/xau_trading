@@ -5,14 +5,14 @@ from datetime import datetime, timedelta, timezone
 from math import isfinite
 from typing import Callable, Optional
 
-from src.core.adapters.base import (
+from src.execution import (
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderSide,
-    SymbolInfo,
     TradeIntent,
 )
 from src.core.adapters.mt5_connector import MT5Connector
+from src.market_data import SymbolInfo
 from .models import AccountRiskSnapshot, RiskConfig, RiskDecision
 from .position_sizing import calc_position_size_strict, is_valid_stop_loss
 from .repositories import RiskRepository

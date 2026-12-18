@@ -8,8 +8,15 @@ from typing import Any
 
 import pytest
 
-from src.core.adapters import AccountTradeMode, MT5Connector, OrderSide, TradeIntent
+from src.core.adapters import MT5Connector
 from src.core.time import SimulationClock
+from src.execution import (
+    AccountTradeMode,
+    ExecutionProvider,
+    OrderSide,
+    TradeIntent,
+)
+from src.market_data import MarketDataProvider
 import src.core.adapters.mt5_connector as mt5_connector_module
 
 @dataclass
@@ -236,7 +243,8 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     assert conn.get_free_margin() == 900.0
     assert conn.get_account_trading_info().trade_mode == AccountTradeMode.DEMO
 
-    spec = conn.get_symbol_info("XAUUSD.f")
+    provider: MarketDataProvider = conn
+    spec = provider.get_symbol_info("XAUUSD.f")
     assert spec.digits == 2
     assert spec.bid == 3680.00
     assert spec.ask == 3680.47
@@ -308,7 +316,8 @@ def test_send_market_order_clamps_sl_and_retries_filling(fake_mt5: _FakeMT5Modul
         stop_loss=3680.45,
         take_profit=3685.00,
     )
-    res = conn.send_market_order(intent=intent, lot=0.02, magic=202612)
+    executor: ExecutionProvider = conn
+    res = executor.send_market_order(intent=intent, lot=0.02, magic=202612)
 
     assert res.success is True
     assert res.retcode == 10009

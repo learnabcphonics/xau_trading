@@ -4,15 +4,15 @@ import logging
 import time
 from typing import Optional
 
-from src.core.adapters.base import (
+from src.execution import (
     AccountTradingInfo,
     AccountTradeMode,
     OrderSide,
-    SymbolInfo,
     TradeIntent,
 )
 from src.core.config.settings import AppSettings
 from src.core.adapters.mt5_connector import MT5Connector
+from src.market_data import SymbolInfo
 from src.risk.guard import RiskGuard
 from src.risk.repositories import RiskRepository
 from src.bootstrap import build_container

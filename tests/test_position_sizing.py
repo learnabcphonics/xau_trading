@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from src.core.adapters.base import SymbolInfo
+from src.market_data import SymbolInfo
 from src.risk.position_sizing import calc_position_size, snap_volume_to_step
 
 

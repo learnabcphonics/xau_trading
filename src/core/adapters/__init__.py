@@ -1,18 +1,20 @@
 from __future__ import annotations
 
 from .base import (
+    BaseBrokerConnector,
+)
+from .mt5_connector import MT5Connector
+from src.execution import (
     AccountTradeMode,
     AccountTradingInfo,
-    BaseBrokerConnector,
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderExecutionResult,
     OrderSide,
     PositionCloseResult,
-    SymbolInfo,
     TradeIntent,
 )
-from .mt5_connector import MT5Connector
+from src.market_data import SymbolInfo
 
 __all__ = [
     "AccountTradeMode",

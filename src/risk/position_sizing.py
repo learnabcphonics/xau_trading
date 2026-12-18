@@ -3,7 +3,8 @@ from __future__ import annotations
 from math import floor, isfinite
 from typing import Optional
 
-from src.core.adapters.base import OrderSide, SymbolInfo
+from src.execution import OrderSide
+from src.market_data import SymbolInfo
 
 
 def snap_volume_to_step(

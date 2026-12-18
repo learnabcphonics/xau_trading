@@ -55,13 +55,18 @@ xau_trading/
 │   │   └── container.py
 │   │
 │   ├── market_data/
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   └── ports.py
+│   ├── execution/
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   └── ports.py
 │   ├── research/
 │   ├── strategy/
 │   ├── backtesting/
 │   ├── risk/
-│   ├── execution/
 │   ├── monitoring/
-│   │
 │   └── bootstrap/
 │       ├── __init__.py
 │       └── application.py
@@ -122,3 +127,18 @@ broker session calendars or candle boundaries.
 
 Core database code provides storage infrastructure; domain repositories such
 as `src/risk/repositories/RiskRepository` own their tables and queries.
+
+`src/market_data` owns read-only market-data types and provider contracts.
+`models.py` defines typed symbol specifications and quotes, while `ports.py`
+defines the `MarketDataProvider` interface. It does not own MT5 session
+lifecycle or order submission. The current `MT5Connector` implements this
+contract alongside execution; split concrete MT5 adapters only after their
+shared terminal-session lifecycle has an explicit owner.
+
+`src/execution` owns order intents/results, position and closed-trade models,
+and the `ExecutionProvider` contract for account preflight, order submission,
+position queries/closes, and closed-position history. It does not call broker
+SDKs or manage terminal sessions. `MT5Connector` currently implements both
+the market-data and execution contracts while owning the shared terminal
+session. Account identity checks and the explicit `allow_live_trading` guard
+remain enforced before order submission.
