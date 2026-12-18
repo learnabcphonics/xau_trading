@@ -31,6 +31,9 @@ xau_trading/
 │
 ├── src/
 │   ├── __init__.py
+│   ├── application/
+│   │   ├── __init__.py
+│   │   └── trading.py
 │   │
 │   ├── core/
 │   │   ├── config/
@@ -123,6 +126,11 @@ contains only application-level settings.
 and constructs the connector, risk repository, and risk guard. The
 `ApplicationContainer` in `src/core/container.py` holds these dependencies and
 closes their resources when the application stops.
+
+`src/application/trading.py` owns the trading-cycle and sync-only use cases,
+including their scheduling and lifecycle against the composed container.
+`main.py` validates the run options, builds the container through bootstrap,
+and delegates execution to the application layer.
 
 `src/core/time` contains shared UTC normalization, date-boundary, timestamp
 conversion, server-offset, and history-window helpers used by adapters and

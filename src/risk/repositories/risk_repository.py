@@ -119,54 +119,6 @@ class RiskRepository:
             "ON risk_decisions(created_at_utc)"
         )
 
-    def import_legacy_account_state(
-        self,
-        state_path: str | Path,
-        account_key: str,
-        magic: int,
-    ) -> bool:
-        path = Path(state_path)
-        with self.database.session() as connection:
-            existing = connection.execute(
-                "SELECT 1 FROM risk_state WHERE account_key=? AND magic=?",
-                (account_key, int(magic)),
-            ).fetchone()
-        if existing is not None or not path.exists():
-            return False
-
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            raise ValueError(f"Legacy account state must be a JSON object: {path}")
-
-        now_utc = ensure_utc(self.clock.now_utc())
-        values = (
-            account_key,
-            int(magic),
-            str(raw.get("utc_date", utc_date_key(now_utc))),
-            float(raw.get("day_start_equity", 0.0)),
-            float(raw.get("peak_equity", 0.0)),
-            max(0.0, float(raw.get("open_risk_pct", 0.0))),
-            max(0, int(raw.get("consecutive_losses", 0))),
-            now_utc.isoformat(),
-        )
-        with self.database.transaction() as connection:
-            existing = connection.execute(
-                "SELECT 1 FROM risk_state WHERE account_key=? AND magic=?",
-                (account_key, int(magic)),
-            ).fetchone()
-            if existing is not None:
-                return False
-            connection.execute(
-                """
-                INSERT INTO risk_state (
-                    account_key, magic, utc_date, day_start_equity, peak_equity,
-                    open_risk_pct, consecutive_losses, updated_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                values,
-            )
-        return True
-
     def sync_equity(
         self,
         account_key: str,

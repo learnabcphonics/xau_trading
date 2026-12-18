@@ -41,11 +41,6 @@ def build_container(log_dir: str = "logs") -> Optional[ApplicationContainer]:
         account_key = (
             f"{settings.mt5_server or 'unknown'}:{settings.mt5_login or 'unknown'}"
         )
-        persistence.import_legacy_account_state(
-            state_path=settings.state_file,
-            account_key=account_key,
-            magic=execution_config.magic_number,
-        )
         guard = RiskGuard(
             config=application_config.risk_config,
             persistence=persistence,

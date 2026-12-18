@@ -22,6 +22,27 @@ def test_transaction_rolls_back_when_an_error_occurs(tmp_path):
     database.close()
 
 
+def test_failed_commit_rolls_back_and_keeps_connection_usable(tmp_path):
+    database = SQLiteDatabase(tmp_path / "failed-commit.sqlite3")
+    with database.transaction() as connection:
+        connection.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) "
+            "DEFERRABLE INITIALLY DEFERRED)"
+        )
+
+    with pytest.raises(sqlite3.IntegrityError):
+        with database.transaction() as connection:
+            connection.execute("INSERT INTO child VALUES (1)")
+
+    with database.transaction() as connection:
+        connection.execute("INSERT INTO parent VALUES (1)")
+        child_count = connection.execute("SELECT COUNT(*) FROM child").fetchone()[0]
+
+    assert child_count == 0
+    database.close()
+
+
 def test_closed_database_raises_a_compatible_persistence_error(tmp_path):
     database = SQLiteDatabase(tmp_path / "closed.sqlite3")
     database.close()
@@ -48,6 +69,28 @@ def test_migrations_are_applied_once_per_namespace(tmp_path):
         ).fetchall()
     assert applied == ["risk"]
     assert [(row["namespace"], row["version"]) for row in rows] == [("risk", 1)]
+    database.close()
+
+
+def test_failed_migration_rolls_back_schema_and_version_tracking(tmp_path):
+    database = SQLiteDatabase(tmp_path / "failed-migration.sqlite3")
+
+    def fail_after_creating_table(connection: sqlite3.Connection) -> None:
+        connection.execute("CREATE TABLE partial_migration (value INTEGER)")
+        raise RuntimeError("migration failed")
+
+    with pytest.raises(RuntimeError, match="migration failed"):
+        database.migrate("risk", {1: fail_after_creating_table})
+
+    with database.session() as connection:
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            )
+        }
+    assert "partial_migration" not in tables
+    assert "core_schema_migrations" not in tables
     database.close()
 
 

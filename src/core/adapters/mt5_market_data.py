@@ -28,7 +28,7 @@ class MT5MarketDataAdapter(MarketDataProvider):
             if float(info.trade_tick_value) > 0
             else float(info.trade_contract_size) * tick_size
         )
-        digits = int(getattr(info, "digits", 2) or 2)
+        digits = int(getattr(info, "digits", 2))
 
         return SymbolInfo(
             symbol=symbol,

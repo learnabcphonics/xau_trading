@@ -55,11 +55,6 @@ def test_build_container_composes_dependencies_and_closes_them(monkeypatch):
     assert connector_factory.call_args.kwargs["allow_live_trading"] is False
     assert connector_factory.call_args.kwargs["history_reference_symbol"] == "XAUUSD.f"
     assert repository_factory.call_args.kwargs["clock"] is container.clock
-    persistence.import_legacy_account_state.assert_called_once_with(
-        state_path=settings.state_file,
-        account_key="demo:123",
-        magic=config.execution_config.magic_number,
-    )
     guard_factory.assert_called_once()
     assert guard_factory.call_args.kwargs["clock"] is container.clock
     assert guard_factory.call_args.kwargs["magic"] == config.execution_config.magic_number

@@ -24,6 +24,9 @@ class MT5Session:
         return mt5
 
     def connect(self) -> bool:
+        if self.is_connected():
+            return True
+
         init_kwargs: dict[str, object] = {}
         if self.path:
             init_kwargs["path"] = self.path
@@ -40,8 +43,10 @@ class MT5Session:
         return True
 
     def shutdown(self) -> None:
-        mt5.shutdown()  # type: ignore[attr-defined]
-        self._connected = False
+        try:
+            mt5.shutdown()  # type: ignore[attr-defined]
+        finally:
+            self._connected = False
 
     def is_connected(self) -> bool:
         if not self._connected:

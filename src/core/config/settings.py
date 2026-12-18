@@ -10,5 +10,4 @@ class AppSettings:
     mt5_password: Optional[str]
     mt5_server: Optional[str]
     mt5_path: Optional[str]
-    state_file: str = "runtime_state.json"
     risk_state_db: str = "data/state/risk_state.sqlite3"

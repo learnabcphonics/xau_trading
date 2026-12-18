@@ -46,7 +46,16 @@ class SQLiteDatabase:
             self._connection.rollback()
             raise
         else:
-            self._connection.commit()
+            try:
+                self._connection.commit()
+            except sqlite3.Error:
+                try:
+                    self._connection.rollback()
+                except sqlite3.Error as rollback_error:
+                    raise PersistenceError(
+                        "Failed to roll back SQLite transaction after commit failure."
+                    ) from rollback_error
+                raise
 
     def migrate(
         self,

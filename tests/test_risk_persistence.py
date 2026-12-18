@@ -19,9 +19,10 @@ from src.execution import (
     OrderSide,
     TradeIntent,
 )
-from main import run_once, run_sync_only
+from src.application import run_once, run_sync_only
 from src.core.config.manager import ApplicationConfig, ConfigManager
 from src.core.config.settings import AppSettings
+from src.core.database import SQLiteDatabase
 from src.core.time import SimulationClock
 from src.market_data import MarketDataConfig, SymbolInfo
 from src.risk.guard import RiskGuard
@@ -110,6 +111,22 @@ def test_risk_repository_migrates_legacy_schema_without_losing_data(tmp_path):
     assert tuple(state) == (1000.0, 1100.0, 123456)
     assert migration["version"] == 1
     repository.close()
+
+
+def test_risk_repository_reuses_injected_database_without_owning_it():
+    database = SQLiteDatabase(":memory:")
+    repository = RiskPersistence(database)
+
+    assert repository.database is database
+    repository.close()
+
+    with database.session() as connection:
+        version = connection.execute(
+            "SELECT version FROM core_schema_migrations WHERE namespace='risk'"
+        ).fetchone()["version"]
+    database.close()
+
+    assert version == 1
 
 
 def test_market_data_config_uses_symbol_from_environment(monkeypatch):
@@ -375,35 +392,6 @@ def test_legacy_accepted_event_blocks_duplicate_order_submission(tmp_path):
         "position_confirmed",
         "dispatch_started",
     ]
-
-
-def test_legacy_account_state_is_imported_only_once(tmp_path):
-    legacy_path = tmp_path / "runtime_state.json"
-    legacy_path.write_text(
-        json.dumps(
-            {
-                "utc_date": "2026-12-17",
-                "day_start_equity": 900.0,
-                "peak_equity": 1100.0,
-                "consecutive_losses": 4,
-                "open_risk_pct": 1.25,
-            }
-        ),
-        encoding="utf-8",
-    )
-    store = RiskPersistence(tmp_path / "risk.sqlite3")
-
-    assert store.import_legacy_account_state(legacy_path, "demo:123", 12345) is True
-    assert store.import_legacy_account_state(legacy_path, "demo:123", 12345) is False
-    store.sync_equity(
-        "demo:123",
-        12345,
-        1000.0,
-        0.0,
-        datetime(2026, 12, 17, 5, tzinfo=timezone.utc),
-    )
-    assert store.sync_closed_positions("demo:123", 12345, [], datetime.now(timezone.utc)) == 4
-    store.close()
 
 
 def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):

@@ -127,6 +127,7 @@ class _FakeMT5Module:
         self.history_position_queries: list[int] = []
         self.tick_time_msc = 0
         self.tick_time_increment_msc = 0
+        self.symbol_digits = 2
 
     def initialize(self, **kwargs: Any) -> bool:
         self.initialize_calls += 1
@@ -150,7 +151,7 @@ class _FakeMT5Module:
         return True
 
     def symbol_info(self, symbol: str) -> _DummySymbolInfo:
-        return _DummySymbolInfo()
+        return _DummySymbolInfo(digits=self.symbol_digits)
 
     def symbol_info_tick(self, symbol: str) -> _DummyTick:
         tick_time_msc = self.tick_time_msc
@@ -259,6 +260,41 @@ def test_connect_and_metrics_and_symbol(fake_mt5: _FakeMT5Module) -> None:
     conn.shutdown()
     assert fake_mt5.shutdown_calls == 1
     assert conn.is_connected() is False
+
+
+def test_connect_is_idempotent_for_an_active_session(fake_mt5: _FakeMT5Module) -> None:
+    conn = MT5Connector()
+
+    assert conn.connect() is True
+    assert conn.connect() is True
+    assert fake_mt5.initialize_calls == 1
+
+
+def test_shutdown_clears_session_state_when_mt5_shutdown_raises(
+    fake_mt5: _FakeMT5Module,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MT5Connector()
+    assert conn.connect() is True
+
+    def fail_shutdown() -> None:
+        raise RuntimeError("shutdown failed")
+
+    monkeypatch.setattr(mt5_session_module.mt5, "shutdown", fail_shutdown)
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        conn.shutdown()
+
+    assert conn.is_connected() is False
+
+
+def test_market_data_preserves_zero_digit_precision(
+    fake_mt5: _FakeMT5Module,
+) -> None:
+    fake_mt5.symbol_digits = 0
+    conn = MT5Connector()
+    assert conn.connect() is True
+
+    assert conn.get_symbol_info("INDEX").digits == 0
 
 
 @pytest.mark.parametrize(
