@@ -160,6 +160,35 @@ def test_repository_requires_aware_ordered_query_bounds(tmp_path):
     repository.close()
 
 
+def test_repository_reports_actual_open_time_bounds_for_a_range(tmp_path):
+    start = datetime(2026, 12, 18, tzinfo=timezone.utc)
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    repository.upsert_candles(
+        [
+            _candle(start),
+            _candle(start + timedelta(minutes=2)),
+            _candle(start + timedelta(minutes=4)),
+        ]
+    )
+
+    assert repository.get_candle_time_bounds(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start + timedelta(minutes=1),
+        start + timedelta(minutes=3),
+    ) == (
+        start + timedelta(minutes=2),
+        start + timedelta(minutes=2),
+    )
+    assert repository.get_candle_time_bounds(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start + timedelta(days=1),
+        start + timedelta(days=2),
+    ) == (None, None)
+    repository.close()
+
+
 def test_service_fetches_and_stores_the_requested_mt5_timeframe(tmp_path):
     open_time = datetime(2026, 12, 18, tzinfo=timezone.utc)
     provider = _FakeMarketDataProvider([_candle(open_time, Timeframe.M5)])
@@ -212,6 +241,8 @@ def test_backfill_overlaps_chunks_to_keep_bars_closed_after_each_boundary(tmp_pa
     assert result.chunks_completed == 5
     assert result.bars_received == 13
     assert result.bars_in_store == 9
+    assert result.first_candle_open_utc == source_bars[0].open_time_utc
+    assert result.last_candle_open_utc == source_bars[-2].open_time_utc
     stored = repository.get_candles(
         "XAUUSD.f",
         Timeframe.M1,
@@ -243,6 +274,50 @@ def test_sync_runs_initial_backfill_when_series_is_empty(tmp_path):
 
     assert result.chunks_completed == 3
     assert result.bars_in_store == 2
+    repository.close()
+
+
+def test_range_backfill_resumes_with_the_same_requested_bounds(tmp_path):
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=4)
+    provider = _FakeMarketDataProvider(
+        [
+            _candle(start),
+            _candle(start + timedelta(days=2)),
+            _candle(end - timedelta(minutes=1)),
+        ]
+    )
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    service = HistoricalMarketDataService(provider, repository)
+    provider.fail_on_request = 2
+
+    with pytest.raises(RuntimeError, match="temporary MT5 history failure"):
+        service.backfill(
+            "XAUUSD.f",
+            Timeframe.M1,
+            start,
+            end,
+            chunk_duration=timedelta(days=2),
+        )
+
+    progress = repository.get_backfill_progress("XAUUSD.f", Timeframe.M1)
+    assert progress is not None
+    provider.fail_on_request = None
+    provider.requests.clear()
+
+    result = service.backfill(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start,
+        end,
+        chunk_duration=timedelta(days=2),
+    )
+
+    assert provider.requests[0][0] == progress[2]
+    assert result.from_utc == start
+    assert result.to_utc == end
+    assert result.bars_in_store == 3
+    assert repository.get_backfill_progress("XAUUSD.f", Timeframe.M1) is None
     repository.close()
 
 

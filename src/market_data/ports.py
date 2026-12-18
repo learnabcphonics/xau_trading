@@ -65,6 +65,16 @@ class CandleRepository(ABC):
         """Count stored candles without loading them into memory."""
 
     @abstractmethod
+    def get_candle_time_bounds(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> tuple[datetime | None, datetime | None]:
+        """Return first and last stored candle open times in the UTC interval."""
+
+    @abstractmethod
     def get_backfill_progress(
         self,
         symbol: str,

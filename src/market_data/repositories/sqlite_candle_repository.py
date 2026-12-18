@@ -228,6 +228,52 @@ class SQLiteCandleRepository(CandleRepository):
             ).fetchone()
         return int(row["candle_count"])
 
+    def get_candle_time_bounds(
+        self,
+        symbol: str,
+        timeframe: Timeframe,
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> tuple[datetime | None, datetime | None]:
+        if not symbol.strip():
+            raise ValueError("Symbol must not be empty.")
+        if not isinstance(timeframe, Timeframe):
+            raise ValueError("Timeframe must be a Timeframe.")
+        start = _normalize_utc(from_utc, "from_utc")
+        end = _normalize_utc(to_utc, "to_utc")
+        if start > end:
+            raise ValueError("from_utc must be earlier than or equal to to_utc.")
+        with self.database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT MIN(open_time_utc) AS first_open_time_utc,
+                       MAX(open_time_utc) AS last_open_time_utc
+                FROM market_candles
+                WHERE symbol=? AND timeframe=?
+                    AND open_time_utc>=? AND open_time_utc<=?
+                """,
+                (
+                    symbol,
+                    timeframe.value,
+                    start.isoformat(),
+                    end.isoformat(),
+                ),
+            ).fetchone()
+        if row is None or row["first_open_time_utc"] is None:
+            return None, None
+        try:
+            first = _normalize_utc(
+                datetime.fromisoformat(str(row["first_open_time_utc"])),
+                "first stored open_time_utc",
+            )
+            last = _normalize_utc(
+                datetime.fromisoformat(str(row["last_open_time_utc"])),
+                "last stored open_time_utc",
+            )
+        except (TypeError, ValueError, OverflowError) as error:
+            raise PersistenceError("Stored market-data timestamp is invalid.") from error
+        return first, last
+
     def get_backfill_progress(
         self,
         symbol: str,

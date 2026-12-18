@@ -21,6 +21,8 @@ class MarketDataSyncResult:
     chunks_completed: int
     bars_received: int
     bars_in_store: int
+    first_candle_open_utc: datetime | None = None
+    last_candle_open_utc: datetime | None = None
 
 
 class HistoricalMarketDataService:
@@ -118,10 +120,37 @@ class HistoricalMarketDataService:
         to_utc: datetime | None = None,
         chunk_duration: timedelta | None = None,
     ) -> MarketDataSyncResult:
+        if not symbol.strip():
+            raise ValueError("Symbol must not be empty.")
+        if not isinstance(timeframe, Timeframe):
+            raise ValueError("Timeframe must be a Timeframe.")
         start = _normalize_utc(from_utc, "from_utc")
         end = self._resolve_end(to_utc)
         resolved_chunk = _resolve_chunk_duration(timeframe, chunk_duration)
-        return self._sync_range(symbol, timeframe, start, end, resolved_chunk)
+        if start > end:
+            raise ValueError("from_utc must be earlier than or equal to to_utc.")
+
+        progress = self.repository.get_backfill_progress(symbol, timeframe)
+        if progress is not None:
+            if progress[:2] != (start, end):
+                raise ValueError(
+                    "An interrupted range sync exists with different bounds."
+                )
+        else:
+            progress = self.repository.begin_backfill(
+                symbol,
+                timeframe,
+                start,
+                end,
+            )
+        if progress[:2] != (start, end):
+            raise ValueError("An interrupted range sync exists with different bounds.")
+        return self._resume_backfill(
+            symbol,
+            timeframe,
+            progress,
+            resolved_chunk,
+        )
 
     def sync_incremental(
         self,
@@ -160,56 +189,6 @@ class HistoricalMarketDataService:
             to_utc,
         )
 
-    def _sync_range(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        from_utc: datetime,
-        to_utc: datetime,
-        chunk_duration: timedelta,
-    ) -> MarketDataSyncResult:
-        if not symbol.strip():
-            raise ValueError("Symbol must not be empty.")
-        if not isinstance(timeframe, Timeframe):
-            raise ValueError("Timeframe must be a Timeframe.")
-        if from_utc > to_utc:
-            raise ValueError("from_utc must be earlier than or equal to to_utc.")
-        if chunk_duration <= timedelta(0):
-            raise ValueError("chunk_duration must be greater than zero.")
-
-        chunks_completed = 0
-        bars_received = 0
-        chunk_start = from_utc
-        while True:
-            chunk_end = min(chunk_start + chunk_duration, to_utc)
-            candles = self.fetch_and_store(
-                symbol,
-                timeframe,
-                chunk_start,
-                chunk_end,
-            )
-            chunks_completed += 1
-            bars_received += len(candles)
-            if chunk_end == to_utc:
-                break
-            chunk_start = chunk_end - timeframe.duration
-
-        stored_bars = self.repository.count_candles(
-            symbol,
-            timeframe,
-            from_utc,
-            to_utc,
-        )
-        return MarketDataSyncResult(
-            symbol=symbol,
-            timeframe=timeframe,
-            from_utc=from_utc,
-            to_utc=to_utc,
-            chunks_completed=chunks_completed,
-            bars_received=bars_received,
-            bars_in_store=stored_bars,
-        )
-
     def _resume_backfill(
         self,
         symbol: str,
@@ -245,6 +224,14 @@ class HistoricalMarketDataService:
         else:
             self.repository.finish_backfill(symbol, timeframe)
 
+        first_candle_open, last_candle_open = (
+            self.repository.get_candle_time_bounds(
+                symbol,
+                timeframe,
+                start,
+                end,
+            )
+        )
         return MarketDataSyncResult(
             symbol=symbol,
             timeframe=timeframe,
@@ -258,6 +245,8 @@ class HistoricalMarketDataService:
                 start,
                 end,
             ),
+            first_candle_open_utc=first_candle_open,
+            last_candle_open_utc=last_candle_open,
         )
 
     def _resolve_end(self, to_utc: datetime | None) -> datetime:
