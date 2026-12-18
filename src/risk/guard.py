@@ -16,7 +16,9 @@ from src.core.adapters.mt5_connector import MT5Connector
 from .models import AccountRiskSnapshot, RiskConfig, RiskDecision
 from .position_sizing import calc_position_size_strict, is_valid_stop_loss
 from .repositories import RiskRepository
-from time_service import (
+from src.core.time import (
+    Clock,
+    SystemClock,
     ensure_utc,
     from_unix_millis_utc,
     history_window_utc,
@@ -116,6 +118,7 @@ class RiskGuard:
         account_key: str = "default",
         magic: int = 0,
         margin_calculator: Optional[Callable[[TradeIntent, float], float]] = None,
+        clock: Optional[Clock] = None,
     ) -> None:
         if config.max_drawdown_pct > 0 and persistence is None:
             raise ValueError("Persistent storage is required when max_drawdown_pct is enabled.")
@@ -124,6 +127,7 @@ class RiskGuard:
         self.account_key = account_key
         self.magic = int(magic)
         self.margin_calculator = margin_calculator
+        self.clock = clock if clock is not None else SystemClock()
 
     def build_snapshot(
         self,
@@ -140,7 +144,7 @@ class RiskGuard:
         eval_time = (
             ensure_utc(now_utc)
             if now_utc is not None
-            else ensure_utc(datetime.now(timezone.utc))
+            else ensure_utc(self.clock.now_utc())
         )
         day_start = utc_day_start(eval_time)
 

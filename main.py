@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import logging
-from pathlib import Path
 import time
 from typing import Optional
-
-from dotenv import load_dotenv
 
 from src.core.adapters.base import (
     AccountTradingInfo,
@@ -14,30 +11,11 @@ from src.core.adapters.base import (
     SymbolInfo,
     TradeIntent,
 )
-from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
 from src.core.adapters.mt5_connector import MT5Connector
 from src.risk.guard import RiskGuard
 from src.risk.repositories import RiskRepository
-
-
-def setup_logger(log_dir: str = "logs") -> logging.Logger:
-    Path(log_dir).mkdir(parents=True, exist_ok=True)
-    logger = logging.getLogger("xau_trading.mvp")
-    logger.setLevel(logging.INFO)
-    logger.handlers.clear()
-
-    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
-
-    stream_handler = logging.StreamHandler()
-    stream_handler.setFormatter(formatter)
-
-    file_handler = logging.FileHandler(Path(log_dir) / "mvp_execution.log", encoding="utf-8")
-    file_handler.setFormatter(formatter)
-
-    logger.addHandler(stream_handler)
-    logger.addHandler(file_handler)
-    return logger
+from src.bootstrap import build_container
 
 
 def resolve_digits(settings: AppSettings, spec: SymbolInfo) -> int:
@@ -370,45 +348,21 @@ def main(
     if max_cycles is None and not sync_only:
         raise ValueError("max_cycles=None chỉ được dùng với sync_only=True.")
 
-    load_dotenv()
-    logger = setup_logger("logs")
-    application_config = ConfigManager().load()
-    settings = application_config.app_settings
-    risk_config = application_config.risk_config
-
-    connector = MT5Connector(
-        login=settings.mt5_login,
-        password=settings.mt5_password,
-        server=settings.mt5_server,
-        path=settings.mt5_path,
-        allow_live_trading=settings.allow_live_trading,
-        history_reference_symbol=settings.symbol,
-    )
+    container = build_container(log_dir="logs")
+    if container is None:
+        return
+    logger = container.logger
+    settings = container.application_config.app_settings
+    connector = container.connector
+    persistence = container.persistence
+    guard = container.guard
     logger.info(
         "Khởi động xau_trading (sync_only=%s, dry_run=%s, max_cycles=%s)",
         sync_only,
         dry_run,
         max_cycles if max_cycles is not None else "unbounded",
     )
-    if not connector.connect():
-        logger.error("Không thể kết nối tới MetaTrader 5.")
-        return
-
-    account_key = f"{settings.mt5_server or 'unknown'}:{settings.mt5_login or 'unknown'}"
-    persistence = RiskRepository(settings.risk_state_db)
     try:
-        persistence.import_legacy_account_state(
-            state_path=settings.state_file,
-            account_key=account_key,
-            magic=settings.magic_number,
-        )
-        guard = RiskGuard(
-            config=risk_config,
-            persistence=persistence,
-            account_key=account_key,
-            magic=settings.magic_number,
-            margin_calculator=connector.calculate_required_margin,
-        )
         if sync_only:
             logger.info("SYNC-ONLY: chỉ đồng bộ history/risk state; không gửi lệnh.")
             run_sync_only(
@@ -437,9 +391,8 @@ def main(
                     time.sleep(poll_seconds)
     finally:
         try:
-            connector.shutdown()
+            container.close()
         finally:
-            persistence.close()
             logger.info("Đã ngắt kết nối MT5.")
 
 

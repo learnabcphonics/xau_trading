@@ -33,9 +33,20 @@ xau_trading/
 │   │
 │   ├── core/
 │   │   ├── config/
+│   │   │   ├── __init__.py
+│   │   │   ├── settings.py
+│   │   │   ├── loader.py
+│   │   │   ├── manager.py
+│   │   │   ├── converters.py
+│   │   │   ├── validators.py
+│   │   │   └── exceptions.py
 │   │   ├── logging/
+│   │   │   ├── __init__.py
+│   │   │   └── logger.py
 │   │   ├── errors/
 │   │   ├── time/
+│   │   │   ├── __init__.py
+│   │   │   └── clock.py
 │   │   ├── database/
 │   │   ├── security/
 │   │   ├── events/
@@ -50,6 +61,8 @@ xau_trading/
 │   ├── monitoring/
 │   │
 │   └── bootstrap/
+│       ├── __init__.py
+│       └── application.py
 │
 ├── scripts/
 ├── tests/
@@ -69,3 +82,31 @@ xau_trading/
 ├── requirements.txt
 ├── README.md
 └── main.py
+
+`src/core/config` responsibilities:
+
+| Component | Responsibility | Must not do |
+|---|---|---|
+| `settings.py` | Define typed application settings structures | Read files or environment variables |
+| `loader.py` | Read YAML and return raw dictionaries | Choose source precedence |
+| `manager.py` | Select sources, merge and normalize values, construct typed settings | Contain domain business rules |
+| `converters.py` | Convert raw values to declared types | Validate business constraints |
+| `validators.py` | Validate required fields and configuration values | Read configuration sources |
+| `exceptions.py` | Define configuration-specific exceptions | Load or process configuration |
+| `__init__.py` | Export the public configuration API | Initialize global configuration |
+
+Configuration flow: YAML is read by `ConfigLoader`; `ConfigManager` merges it
+with environment, secret-provider, and CLI overrides, then converts and
+validates the resulting settings. `.env` loading belongs to the application
+bootstrap, not the config models. `RiskConfig` remains owned by `src/risk`.
+
+`src/bootstrap/application.py` is the composition root: it loads configuration
+and constructs the connector, risk repository, and risk guard. The
+`ApplicationContainer` in `src/core/container.py` holds these dependencies and
+closes their resources when the application stops.
+
+`src/core/time` contains shared UTC normalization, date-boundary, timestamp
+conversion, server-offset, and history-window helpers used by adapters and
+domain modules. Its `Clock` interface has `SystemClock` for live operation and
+`SimulationClock` for deterministic, forward-only backtests; it does not own
+broker session calendars or candle boundaries.

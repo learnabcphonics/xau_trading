@@ -22,6 +22,7 @@ from src.core.adapters.base import (
 from main import run_once, run_sync_only
 from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
+from src.core.time import SimulationClock
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
@@ -175,7 +176,9 @@ def test_history_sync_reconciles_existing_position_values(tmp_path):
 
 
 def test_risk_guard_persists_decision_and_execution_event(tmp_path):
-    store = RiskPersistence(tmp_path / "risk.sqlite3")
+    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
+    clock = SimulationClock(now)
+    store = RiskPersistence(tmp_path / "risk.sqlite3", clock=clock)
     config = make_test_risk_config()
     guard = RiskGuard(
         config=config,
@@ -185,8 +188,8 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
         margin_calculator=lambda intent, lot: (
             1.0 if intent.symbol and lot > 0 else 0.0
         ),
+        clock=clock,
     )
-    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
     snapshot = AccountRiskSnapshot(
         evaluated_at_utc=now,
         day_start_utc=datetime(2026, 12, 17, tzinfo=timezone.utc),
@@ -258,7 +261,8 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
             (decision.decision_id,),
         ).fetchone()
         event = connection.execute(
-            "SELECT status, message FROM execution_events WHERE decision_id=?",
+            "SELECT status, message, created_at_utc FROM execution_events "
+            "WHERE decision_id=?",
             (decision.decision_id,),
         ).fetchone()
         allowed_row = connection.execute(
@@ -275,7 +279,7 @@ def test_risk_guard_persists_decision_and_execution_event(tmp_path):
     assert row[:5] == (0, decision.reason, "XAUUSD.f", "BUY", "persistence_test")
     assert json.loads(row[5])["max_consecutive_losses"] == config.max_consecutive_losses
     assert json.loads(row[6])["consecutive_losses"] == config.max_consecutive_losses
-    assert event == ("not_submitted_risk_block", decision.reason)
+    assert event == ("not_submitted_risk_block", decision.reason, now.isoformat())
     assert allowed_row is not None
     assert allowed_row[0:3] == (1, "XAUUSD.f", "BUY")
     assert allowed_row[3] > 0

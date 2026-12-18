@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from src.core.adapters import AccountTradeMode, MT5Connector, OrderSide, TradeIntent
+from src.core.time import SimulationClock
 import src.core.adapters.mt5_connector as mt5_connector_module
 
 @dataclass
@@ -481,7 +482,8 @@ def test_closed_deal_magic_is_resolved_when_open_deal_is_outside_query_window(
 def test_closed_history_uses_server_clock_and_normalizes_close_time(
     fake_mt5: _FakeMT5Module,
 ) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
+    clock = SimulationClock(now)
     offset = timedelta(hours=2)
     fake_mt5.tick_time_msc = int((now + offset).timestamp() * 1000)
     fake_mt5.tick_time_increment_msc = 1000
@@ -499,7 +501,7 @@ def test_closed_history_uses_server_clock_and_normalizes_close_time(
             close_time_msc,
         )
     ]
-    conn = MT5Connector(history_reference_symbol="XAUUSD.f")
+    conn = MT5Connector(history_reference_symbol="XAUUSD.f", clock=clock)
     conn.connect()
 
     closed = conn.get_closed_positions_by_magic(
@@ -547,7 +549,8 @@ def test_closed_history_waits_for_a_later_reference_tick(
     fake_mt5: _FakeMT5Module,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
+    clock = SimulationClock(now)
     offset = timedelta(hours=2)
     fake_mt5.tick_time_msc = int((now + offset).timestamp() * 1000)
     sleep_calls = 0
@@ -561,7 +564,7 @@ def test_closed_history_waits_for_a_later_reference_tick(
     monkeypatch.setattr(
         mt5_connector_module.time, "sleep", advance_tick_after_delay
     )
-    conn = MT5Connector(history_reference_symbol="XAUUSD.f")
+    conn = MT5Connector(history_reference_symbol="XAUUSD.f", clock=clock)
     conn.connect()
 
     closed = conn.get_closed_positions_by_magic(
@@ -572,6 +575,11 @@ def test_closed_history_waits_for_a_later_reference_tick(
     assert closed == []
     assert sleep_calls == 3
     assert fake_mt5.history_query_ranges
+    query_start, query_end = fake_mt5.history_query_ranges[0]
+    expected_start = now - timedelta(hours=1) + offset
+    expected_end = now + offset
+    assert abs(query_start.timestamp() - expected_start.timestamp()) < 0.1
+    assert abs(query_end.timestamp() - expected_end.timestamp()) < 0.1
     conn.shutdown()
 
 

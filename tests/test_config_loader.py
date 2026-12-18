@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.core.config.exceptions import ConfigLoadError
 from src.core.config.loader import ConfigLoader
 
 
@@ -32,7 +33,7 @@ def test_loader_reports_invalid_yaml(tmp_path):
     config_path = tmp_path / "invalid.yaml"
     config_path.write_text("risk: [invalid", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Không thể đọc cấu hình YAML"):
+    with pytest.raises(ConfigLoadError, match="Không thể đọc cấu hình YAML"):
         ConfigLoader().load_yaml(config_path)
 
 
@@ -40,5 +41,5 @@ def test_loader_rejects_non_mapping_yaml(tmp_path):
     config_path = tmp_path / "list.yaml"
     config_path.write_text("- item\n", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="phải là một object"):
+    with pytest.raises(ConfigLoadError, match="phải là một object"):
         ConfigLoader().load_yaml(config_path)

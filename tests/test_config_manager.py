@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from src.core.config.exceptions import ConfigValidationError
 from src.core.config.manager import ConfigManager
 
 
@@ -97,7 +98,7 @@ def test_config_manager_converts_environment_risk_values():
 
 
 def test_config_manager_rejects_invalid_risk_value():
-    with pytest.raises(ValueError, match=r"risk\.max_open_positions"):
+    with pytest.raises(ConfigValidationError, match=r"risk\.max_open_positions"):
         ConfigManager(environ={"SYMBOL": "XAUUSD.f"}).load(
             cli_overrides={"risk": {"max_open_positions": 0}}
         )
@@ -109,7 +110,10 @@ def test_config_manager_rejects_missing_risk_parameter(tmp_path):
     )
     _write_risk_yaml(tmp_path, missing=("fallback_lot",))
 
-    with pytest.raises(ValueError, match="Thiếu cấu hình Risk bắt buộc: fallback_lot"):
+    with pytest.raises(
+        ConfigValidationError,
+        match="Thiếu cấu hình Risk bắt buộc: fallback_lot",
+    ):
         ConfigManager(config_dir=tmp_path, environ={}).load()
 
 
@@ -119,7 +123,10 @@ def test_config_manager_rejects_extra_risk_parameter(tmp_path):
     )
     _write_risk_yaml(tmp_path, {"unrecognized_limit": 1})
 
-    with pytest.raises(ValueError, match="Không nhận diện được cấu hình: risk.unrecognized_limit"):
+    with pytest.raises(
+        ConfigValidationError,
+        match="Không nhận diện được cấu hình: risk.unrecognized_limit",
+    ):
         ConfigManager(config_dir=tmp_path, environ={}).load()
 
 

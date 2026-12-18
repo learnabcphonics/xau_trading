@@ -2,15 +2,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
-import math
 import os
 from pathlib import Path
-from typing import Any, Optional, Protocol, get_type_hints
+from typing import Any, Optional, Protocol
 
 from src.risk.models import RiskConfig
-from .converters import coerce_value
+from .converters import convert_mapping
+from .exceptions import ConfigValidationError
 from .loader import ConfigLoader
 from .settings import AppSettings
+from .validators import (
+    validate_app_settings,
+    validate_required_fields,
+    validate_risk_config,
+)
 
 
 @dataclass(frozen=True)
@@ -58,7 +63,7 @@ _SECTION_ALIASES = {
 
 
 class ConfigManager:
-    """Load, merge, and validate application settings from supported sources."""
+    """Coordinate configuration sources and construct typed settings."""
 
     _DOMAIN_FILES = (
         "market_data.yaml",
@@ -84,7 +89,7 @@ class ConfigManager:
         self.config_dir = Path(config_dir)
         self.environment = environment or self.environ.get("APP_ENV", "development")
         if not self.environment or Path(self.environment).name != self.environment:
-            raise ValueError("APP_ENV phải là tên môi trường hợp lệ.")
+            raise ConfigValidationError("APP_ENV phải là tên môi trường hợp lệ.")
         self.secret_provider = secret_provider
         self.loader = ConfigLoader()
 
@@ -118,65 +123,20 @@ class ConfigManager:
         risk_values = {
             key: value for key, value in values.items() if key in _RISK_FIELD_NAMES
         }
+        validate_required_fields(app_values, AppSettings, "application")
+        validate_required_fields(risk_values, RiskConfig, "Risk")
+        app_settings = AppSettings(**convert_mapping(app_values, AppSettings, "app"))
+        risk_config = RiskConfig(**convert_mapping(risk_values, RiskConfig, "risk"))
+        validate_app_settings(app_settings)
+        validate_risk_config(risk_config)
         return ApplicationConfig(
-            app_settings=AppSettings.from_mapping(app_values),
-            risk_config=_build_risk_config(risk_values),
+            app_settings=app_settings,
+            risk_config=risk_config,
         )
 
     def _merge_yaml(self, values: dict[str, Any], path: Path) -> None:
         document = self.loader.load_yaml(path)
         values.update(_normalize_mapping(document))
-
-
-def _build_risk_config(values: Mapping[str, Any]) -> RiskConfig:
-    missing = sorted(_RISK_FIELD_NAMES - values.keys())
-    if missing:
-        raise ValueError(
-            "Thiếu cấu hình Risk bắt buộc: " + ", ".join(missing) + "."
-        )
-
-    hints = get_type_hints(RiskConfig)
-    parsed = {
-        field.name: coerce_value(
-            f"risk.{field.name}", values[field.name], hints[field.name]
-        )
-        for field in fields(RiskConfig)
-    }
-    config = RiskConfig(**parsed)
-    _validate_risk_config(config)
-    return config
-
-
-def _validate_risk_config(config: RiskConfig) -> None:
-    percentages = {
-        "risk_per_trade_pct": config.risk_per_trade_pct,
-        "max_daily_loss_pct": config.max_daily_loss_pct,
-        "max_drawdown_pct": config.max_drawdown_pct,
-        "reduced_risk_pct": config.reduced_risk_pct,
-        "max_total_open_risk_pct": config.max_total_open_risk_pct,
-        "min_free_margin_buffer_pct": config.min_free_margin_buffer_pct,
-    }
-    for name, value in percentages.items():
-        if not math.isfinite(value) or not 0 <= value <= 100:
-            raise ValueError(f"risk.{name} phải nằm trong khoảng từ 0 đến 100.")
-
-    if not math.isfinite(config.sl_buffer_mult) or config.sl_buffer_mult <= 0:
-        raise ValueError("risk.sl_buffer_mult phải lớn hơn 0.")
-    if config.max_consecutive_losses < 0:
-        raise ValueError("risk.max_consecutive_losses không được âm.")
-    if config.max_open_positions < 1:
-        raise ValueError("risk.max_open_positions phải lớn hơn 0.")
-    if config.max_positions_per_symbol < 1:
-        raise ValueError("risk.max_positions_per_symbol phải lớn hơn 0.")
-    if config.max_spread_points < 0:
-        raise ValueError("risk.max_spread_points không được âm.")
-    if config.lookback_days < 1:
-        raise ValueError("risk.lookback_days phải lớn hơn 0.")
-    if config.forward_minutes < 0:
-        raise ValueError("risk.forward_minutes không được âm.")
-    if not math.isfinite(config.fallback_lot) or config.fallback_lot <= 0:
-        raise ValueError("risk.fallback_lot phải lớn hơn 0.")
-
 
 def _canonical_key(key: str) -> Optional[str]:
     normalized = key.strip().lower()
@@ -192,14 +152,14 @@ def _normalize_mapping(source: Mapping[str, Any]) -> dict[str, Any]:
     def visit(mapping: Mapping[str, Any], prefix: str = "") -> None:
         for key, value in mapping.items():
             if not isinstance(key, str):
-                raise ValueError("Tên cấu hình phải là chuỗi.")
+                raise ConfigValidationError("Tên cấu hình phải là chuỗi.")
             path = f"{prefix}.{key.strip().lower()}" if prefix else key.strip().lower()
             if isinstance(value, Mapping):
                 visit(value, path)
                 continue
             canonical_key = _canonical_key(path)
             if canonical_key is None:
-                raise ValueError(f"Không nhận diện được cấu hình: {path}.")
+                raise ConfigValidationError(f"Không nhận diện được cấu hình: {path}.")
             flattened[canonical_key] = value
 
     visit(source)

@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 from typing import Optional
 
-from time_service import utc_date_key
+from src.core.time import Clock, SystemClock, utc_date_key
 
 
 @dataclass
@@ -19,14 +18,19 @@ class AccountState:
 
 
 class AccountStateTracker:
-    def __init__(self, state_path: str, initial_equity: float) -> None:
+    def __init__(
+        self,
+        state_path: str,
+        initial_equity: float,
+        clock: Optional[Clock] = None,
+    ) -> None:
         self.path = Path(state_path)
+        self.clock = clock if clock is not None else SystemClock()
         today_utc = self._current_utc_date()
         self.state = self._load_or_init(today_utc, initial_equity)
 
-    @staticmethod
-    def _current_utc_date() -> str:
-        return utc_date_key(datetime.now(timezone.utc))
+    def _current_utc_date(self) -> str:
+        return utc_date_key(self.clock.now_utc())
 
     def _load_or_init(self, today_utc: str, equity: float) -> AccountState:
         if self.path.exists():

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from math import isfinite
 import time
 from typing import Optional
@@ -19,7 +19,7 @@ from .base import (
     SymbolInfo,
     TradeIntent,
 )
-from time_service import ensure_utc
+from src.core.time import Clock, SystemClock, ensure_utc
 
 _REFERENCE_TICK_POLL_SECONDS = 0.25
 _REFERENCE_TICK_MAX_WAIT_SECONDS = 5.0
@@ -43,6 +43,7 @@ class MT5Connector(BaseBrokerConnector):
         path: Optional[str] = None,
         allow_live_trading: bool = False,
         history_reference_symbol: Optional[str] = None,
+        clock: Optional[Clock] = None,
     ) -> None:
         self.login = login
         self.password = password
@@ -50,6 +51,7 @@ class MT5Connector(BaseBrokerConnector):
         self.path = path
         self.allow_live_trading = allow_live_trading
         self.history_reference_symbol = history_reference_symbol
+        self.clock = clock if clock is not None else SystemClock()
         self._connected = False
 
     def connect(self) -> bool:
@@ -553,7 +555,7 @@ class MT5Connector(BaseBrokerConnector):
         end_utc = (
             ensure_utc(to_utc)
             if to_utc is not None
-            else ensure_utc(datetime.now(timezone.utc))
+            else ensure_utc(self.clock.now_utc())
         )
         end_dt = end_utc + history_offset
 
@@ -694,7 +696,7 @@ class MT5Connector(BaseBrokerConnector):
                 "không thể xác minh độ mới để đọc history."
             )
 
-        now_msc = int(datetime.now(timezone.utc).timestamp() * 1000)
+        now_msc = int(ensure_utc(self.clock.now_utc()).timestamp() * 1000)
         raw_offset_msc = tick_time_msc - now_msc
         offset_quantum_msc = 15 * 60 * 1000
         offset_msc = round(raw_offset_msc / offset_quantum_msc) * offset_quantum_msc

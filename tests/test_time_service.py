@@ -1,7 +1,11 @@
 from datetime import datetime, timedelta, timezone
 
-from time_service import (
+import pytest
+
+from src.core.time import (
     UTC,
+    SimulationClock,
+    SystemClock,
     ensure_utc,
     from_unix_millis_utc,
     from_unix_seconds_utc,
@@ -20,6 +24,25 @@ def test_ensure_utc_handles_naive_and_offset_aware():
     vn_tz = timezone(timedelta(hours=7))
     vn_dt = datetime(2026, 12, 17, 12, 0, 0, tzinfo=vn_tz)
     assert ensure_utc(vn_dt) == datetime(2026, 12, 17, 5, 0, 0, tzinfo=UTC)
+
+
+def test_system_clock_returns_aware_utc_time():
+    now = SystemClock().now_utc()
+
+    assert now.tzinfo == UTC
+
+
+def test_simulation_clock_advances_forward_and_rejects_backwards():
+    start = datetime(2026, 12, 17, 5, tzinfo=UTC)
+    clock = SimulationClock(start)
+    next_time = start + timedelta(minutes=5)
+
+    assert clock.now_utc() == start
+    clock.advance_to(next_time)
+    assert clock.now_utc() == next_time
+
+    with pytest.raises(ValueError, match="cannot move backwards"):
+        clock.advance_to(start)
 
 
 def test_ensure_utc_does_not_mutate_input():
@@ -88,3 +111,15 @@ def test_history_window_utc_zero_bounds_and_naive_anchor():
     assert end == datetime(2026, 12, 17, 5, 0, 0, tzinfo=UTC)
     assert start.tzinfo == UTC
     assert end.tzinfo == UTC
+
+
+def test_history_window_uses_injected_clock():
+    now = datetime(2026, 12, 17, 5, tzinfo=UTC)
+    start, end = history_window_utc(
+        lookback_days=1,
+        forward_minutes=5,
+        clock=SimulationClock(now),
+    )
+
+    assert start == now - timedelta(days=1)
+    assert end == now + timedelta(minutes=5)

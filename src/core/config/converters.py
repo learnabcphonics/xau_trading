@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Union, get_args, get_origin
+from dataclasses import MISSING, fields
+from typing import Any, Mapping, Union, get_args, get_origin, get_type_hints
+
+from .exceptions import ConfigValidationError
 
 
 def coerce_value(name: str, value: Any, expected_type: Any) -> Any:
@@ -38,13 +41,31 @@ def coerce_value(name: str, value: Any, expected_type: Any) -> Any:
                 raise ValueError("expected a string")
             return value.strip()
     except (TypeError, ValueError) as error:
-        raise ValueError(f"Cấu hình {name} không hợp lệ: {value!r} ({error}).") from error
+        raise ConfigValidationError(
+            f"Cấu hình {name} không hợp lệ: {value!r} ({error})."
+        ) from error
 
     origin = get_origin(expected_type)
     if origin is Union:
         for option in get_args(expected_type):
             try:
                 return coerce_value(name, value, option)
-            except ValueError:
+            except ConfigValidationError:
                 continue
     return value
+
+
+def convert_mapping(
+    values: Mapping[str, Any], config_type: type[Any], section: str
+) -> dict[str, Any]:
+    hints = get_type_hints(config_type)
+    converted: dict[str, Any] = {}
+    for field in fields(config_type):
+        if field.name in values:
+            converted[field.name] = coerce_value(
+                f"{section}.{field.name}", values[field.name], hints[field.name]
+            )
+        elif field.default is MISSING and field.default_factory is MISSING:
+            if type(None) in get_args(hints[field.name]):
+                converted[field.name] = None
+    return converted

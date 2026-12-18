@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, is_dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 import json
 from pathlib import Path
@@ -12,13 +12,18 @@ from uuid import uuid4
 from src.core.adapters.base import ClosedPositionSummary, TradeIntent
 from src.core.database import SQLiteDatabase
 from ..models import RiskConfig, RiskDecision
-from time_service import ensure_utc, utc_date_key
+from src.core.time import Clock, SystemClock, ensure_utc, utc_date_key
 
 
 class RiskRepository:
     """Persist risk state, decisions, and execution outcomes."""
 
-    def __init__(self, database: str | Path | SQLiteDatabase) -> None:
+    def __init__(
+        self,
+        database: str | Path | SQLiteDatabase,
+        clock: Optional[Clock] = None,
+    ) -> None:
+        self.clock = clock if clock is not None else SystemClock()
         self._owns_database = not isinstance(database, SQLiteDatabase)
         self.database = (
             database if isinstance(database, SQLiteDatabase) else SQLiteDatabase(database)
@@ -133,7 +138,7 @@ class RiskRepository:
         if not isinstance(raw, dict):
             raise ValueError(f"Legacy account state must be a JSON object: {path}")
 
-        now_utc = datetime.now(timezone.utc)
+        now_utc = ensure_utc(self.clock.now_utc())
         values = (
             account_key,
             int(magic),
@@ -459,7 +464,7 @@ class RiskRepository:
                 """,
                 (
                     decision_id,
-                    datetime.now(timezone.utc).isoformat(),
+                    ensure_utc(self.clock.now_utc()).isoformat(),
                     status,
                     ticket,
                     retcode,
@@ -506,7 +511,11 @@ class RiskRepository:
                     decision_id, created_at_utc, status, message
                 ) VALUES (?, ?, 'dispatch_started', ?)
                 """,
-                (decision_id, datetime.now(timezone.utc).isoformat(), message),
+                (
+                    decision_id,
+                    ensure_utc(self.clock.now_utc()).isoformat(),
+                    message,
+                ),
             )
         return True
 

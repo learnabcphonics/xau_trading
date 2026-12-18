@@ -2,7 +2,11 @@
 
 [`ConfigLoader`](../src/core/config/loader.py) reads YAML files into raw
 dictionaries. [`ConfigManager`](../src/core/config/manager.py) coordinates
-source precedence and creates the validated configuration objects.
+source precedence, merges values, and constructs typed configuration objects.
+[`converters.py`](../src/core/config/converters.py) handles type conversion,
+[`validators.py`](../src/core/config/validators.py) validates the resulting
+settings, and [`exceptions.py`](../src/core/config/exceptions.py) defines
+configuration-specific errors.
 Settings are merged in this order, with later sources taking precedence:
 
 1. `config/base.yaml`
@@ -16,8 +20,8 @@ Settings are merged in this order, with later sources taking precedence:
 
 The YAML files group related settings under `mt5`, `market_data`, `risk`, and
 `execution`. All `RiskConfig` fields are required in `risk.yaml` and validated
-by `ConfigManager`; risk values are not duplicated in `AppSettings`. The
-research, strategy, backtesting, and monitoring files reserve
+by the configuration validators; risk values are not duplicated in
+`AppSettings`. The research, strategy, backtesting, and monitoring files reserve
 the planned locations for those subsystems; their schemas will be added with
 those features. Secrets should be supplied through the provider or environment,
 not committed to YAML. Unknown keys and invalid values are reported rather than
@@ -28,8 +32,9 @@ The application entry point loads `.env` explicitly before asking
 not load environment files or otherwise mutate process state.
 
 `ConfigManager.load()` returns both app settings and the single validated risk
-configuration. Existing code that only needs application settings can continue
-using `AppSettings.from_env()`. Other entry points can inject sources directly:
+configuration. Entry points that only need application settings can select
+`app_settings` from the returned configuration. Other entry points can inject
+sources directly:
 
 ```python
 config = ConfigManager().load(

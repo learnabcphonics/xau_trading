@@ -1,5 +1,8 @@
-from time_service.clock import (
+from .clock import (
     UTC,
+    Clock,
+    SimulationClock,
+    SystemClock,
     ensure_utc,
     from_unix_millis_utc,
     from_unix_seconds_utc,
@@ -12,6 +15,9 @@ from time_service.clock import (
 
 __all__ = [
     "UTC",
+    "Clock",
+    "SimulationClock",
+    "SystemClock",
     "ensure_utc",
     "from_unix_millis_utc",
     "from_unix_seconds_utc",

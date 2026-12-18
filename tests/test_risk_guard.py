@@ -14,6 +14,7 @@ from src.core.adapters.base import (
     TradeIntent,
 )
 from src.core.adapters.mt5_connector import MT5Connector
+from src.core.time import SimulationClock
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
@@ -270,6 +271,21 @@ class FakeMT5ConnectorWithMargin(MT5Connector):
         if symbol is not None:
             items = [p for p in items if p.symbol == symbol]
         return list(items)
+
+
+def test_guard_uses_injected_simulation_clock_for_snapshot_time():
+    now = datetime(2026, 12, 17, 5, tzinfo=timezone.utc)
+    clock = SimulationClock(now)
+    guard = RiskGuard(config=make_test_risk_config(), clock=clock)
+
+    snapshot = guard.build_snapshot(
+        connector=FakeMT5ConnectorWithMargin(),
+        magic=12345,
+        symbol="XAUUSD.f",
+    )
+
+    assert snapshot.evaluated_at_utc == now
+    assert snapshot.day_start_utc == datetime(2026, 12, 17, tzinfo=timezone.utc)
 
 
 def _make_symbol_info(
