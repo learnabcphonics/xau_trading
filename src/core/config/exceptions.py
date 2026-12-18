@@ -1,4 +1,7 @@
-class ConfigError(ValueError):
+from src.core.errors import CoreError
+
+
+class ConfigError(ValueError, CoreError):
     """Base class for configuration loading and validation errors."""
 
 

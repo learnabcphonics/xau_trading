@@ -19,6 +19,7 @@ from src.execution import (
 )
 from src.market_data import MarketDataProvider, SymbolInfo
 from src.core.time import Clock, SystemClock, ensure_utc
+from src.core.errors import AdapterError
 
 from .mt5_session import MT5Session
 
@@ -63,18 +64,18 @@ class MT5ExecutionAdapter(ExecutionProvider):
 
     def get_account_metrics(self) -> tuple[float, float]:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
         acc = self._mt5.account_info()  # type: ignore[attr-defined]
         if acc is None:
-            raise RuntimeError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
+            raise AdapterError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
         return float(acc.balance), float(acc.equity)
 
     def get_account_trading_info(self) -> AccountTradingInfo:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
         acc = self._mt5.account_info()  # type: ignore[attr-defined]
         if acc is None:
-            raise RuntimeError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
+            raise AdapterError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
 
         trade_mode_value = int(getattr(acc, "trade_mode", -1))
         if trade_mode_value == int(self._mt5.ACCOUNT_TRADE_MODE_DEMO):  # type: ignore[attr-defined]
@@ -89,23 +90,23 @@ class MT5ExecutionAdapter(ExecutionProvider):
         login = getattr(acc, "login", None)
         server = getattr(acc, "server", None)
         if not isinstance(login, int) or not isinstance(server, str) or not server:
-            raise RuntimeError("MT5 không trả về login/server hợp lệ để xác minh tài khoản.")
+            raise AdapterError("MT5 không trả về login/server hợp lệ để xác minh tài khoản.")
         return AccountTradingInfo(login=login, server=server, trade_mode=trade_mode)
 
     def get_free_margin(self) -> float:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
         acc = self._mt5.account_info()  # type: ignore[attr-defined]
         if acc is None:
-            raise RuntimeError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
+            raise AdapterError(f"Không đọc được account_info: {self._mt5.last_error()}")  # type: ignore[attr-defined]
         margin_free = getattr(acc, "margin_free", None)
         if not isinstance(margin_free, (int, float)) or not isfinite(float(margin_free)):
-            raise RuntimeError("MT5 không trả về free margin hợp lệ trong account_info.")
+            raise AdapterError("MT5 không trả về free margin hợp lệ trong account_info.")
         return float(margin_free)
 
     def calculate_required_margin(self, intent: TradeIntent, volume: float) -> float:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
         if not isfinite(float(volume)) or float(volume) <= 0:
             raise ValueError("Volume phải là số hữu hạn lớn hơn 0 để tính margin.")
 
@@ -121,11 +122,11 @@ class MT5ExecutionAdapter(ExecutionProvider):
             float(intent.entry_price),
         )
         if margin is None:
-            raise RuntimeError(
+            raise AdapterError(
                 f"MT5 không tính được margin cho {intent.symbol}: {self._mt5.last_error()}"  # type: ignore[attr-defined]
             )
         if not isinstance(margin, (int, float)) or not isfinite(float(margin)) or float(margin) <= 0:
-            raise RuntimeError(f"MT5 trả về margin không hợp lệ cho {intent.symbol}: {margin}")
+            raise AdapterError(f"MT5 trả về margin không hợp lệ cho {intent.symbol}: {margin}")
         return float(margin)
 
     def _ensure_valid_sl(
@@ -280,11 +281,11 @@ class MT5ExecutionAdapter(ExecutionProvider):
         magic: Optional[int] = None,
     ) -> list[OpenPositionInfo]:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
 
         positions = self._mt5.positions_get(symbol=symbol) if symbol else self._mt5.positions_get()  # type: ignore[attr-defined]
         if positions is None:
-            raise RuntimeError(
+            raise AdapterError(
                 f"Không thể lấy danh sách vị thế từ MT5: {self._mt5.last_error()}"  # type: ignore[attr-defined]
             )
         if len(positions) == 0:
@@ -462,11 +463,11 @@ class MT5ExecutionAdapter(ExecutionProvider):
         digits_override: Optional[int] = None,
     ) -> list[PositionCloseResult]:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
 
         positions = self._mt5.positions_get(symbol=symbol) if symbol else self._mt5.positions_get()  # type: ignore[attr-defined]
         if positions is None:
-            raise RuntimeError(
+            raise AdapterError(
                 f"Không thể lấy danh sách vị thế từ MT5: {self._mt5.last_error()}"  # type: ignore[attr-defined]
             )
         if len(positions) == 0:
@@ -497,7 +498,7 @@ class MT5ExecutionAdapter(ExecutionProvider):
         symbol: Optional[str] = None,
     ) -> list[ClosedPositionSummary]:
         if not self.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
 
         history_offset = self._history_time_offset()
         start_dt = ensure_utc(from_utc) + history_offset
@@ -511,7 +512,7 @@ class MT5ExecutionAdapter(ExecutionProvider):
         deals = self._mt5.history_deals_get(start_dt, end_dt)  # type: ignore[attr-defined]
         if deals is None:
             last_error = self._mt5.last_error()  # type: ignore[attr-defined]
-            raise RuntimeError(f"Không thể lấy lịch sử deal từ MT5: {last_error}")
+            raise AdapterError(f"Không thể lấy lịch sử deal từ MT5: {last_error}")
         if len(deals) == 0:
             return []
 
@@ -544,7 +545,7 @@ class MT5ExecutionAdapter(ExecutionProvider):
             )
             if position_deals is None:
                 last_error = self._mt5.last_error()  # type: ignore[attr-defined]
-                raise RuntimeError(
+                raise AdapterError(
                     f"Không thể xác minh magic cho position_id={pos_id}: {last_error}"
                 )
             for position_deal in position_deals:
@@ -618,7 +619,7 @@ class MT5ExecutionAdapter(ExecutionProvider):
             else 0
         )
         if first_tick_time_msc <= 0:
-            raise RuntimeError(
+            raise AdapterError(
                 f"Không xác định được giờ server MT5 từ tick '{self.history_reference_symbol}'."
             )
 
@@ -639,7 +640,7 @@ class MT5ExecutionAdapter(ExecutionProvider):
             if tick_time_msc > first_tick_time_msc:
                 break
         else:
-            raise RuntimeError(
+            raise AdapterError(
                 f"Tick tham chiếu '{self.history_reference_symbol}' không tiến triển "
                 f"trong {_REFERENCE_TICK_MAX_WAIT_SECONDS:g} giây; "
                 "không thể xác minh độ mới để đọc history."
@@ -651,11 +652,11 @@ class MT5ExecutionAdapter(ExecutionProvider):
         offset_msc = round(raw_offset_msc / offset_quantum_msc) * offset_quantum_msc
         max_offset_msc = 14 * 60 * 60 * 1000
         if abs(offset_msc) > max_offset_msc:
-            raise RuntimeError("Độ lệch giờ server MT5 nằm ngoài phạm vi hợp lệ.")
+            raise AdapterError("Độ lệch giờ server MT5 nằm ngoài phạm vi hợp lệ.")
 
         offset_alignment_error_msc = now_msc + offset_msc - tick_time_msc
         if abs(offset_alignment_error_msc) > 5 * 60 * 1000:
-            raise RuntimeError(
+            raise AdapterError(
                 f"Không xác định được độ lệch giờ server đáng tin cậy từ tick '{self.history_reference_symbol}'."
             )
         return timedelta(milliseconds=offset_msc)

@@ -44,6 +44,8 @@ xau_trading/
 │   │   │   ├── __init__.py
 │   │   │   └── logger.py
 │   │   ├── errors/
+│   │   │   ├── __init__.py
+│   │   │   └── exceptions.py
 │   │   ├── time/
 │   │   │   ├── __init__.py
 │   │   │   └── clock.py
@@ -136,6 +138,17 @@ broker session calendars or candle boundaries.
 
 Core database code provides storage infrastructure; domain repositories such
 as `src/risk/repositories/RiskRepository` own their tables and queries.
+
+`src/core/errors` responsibilities:
+
+| Component | Responsibility | Must not do |
+|---|---|---|
+| `exceptions.py` | Define the common `CoreError` base and shared infrastructure errors | Contain domain-specific validation or recovery logic |
+| `__init__.py` | Export common core error types | Construct or handle errors |
+
+`AdapterError` and `PersistenceError` remain compatible with existing
+`RuntimeError` handling; configuration-specific errors retain their
+`ValueError` compatibility through `ConfigError`.
 
 `src/market_data` owns read-only market-data types and provider contracts.
 `models.py` defines `MarketDataConfig`, symbol specifications, and quotes,

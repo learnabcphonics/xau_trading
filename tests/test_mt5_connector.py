@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from src.core.adapters import MT5Connector
+from src.core.errors import AdapterError
 from src.core.time import SimulationClock
 from src.execution import (
     AccountTradeMode,
@@ -359,7 +360,7 @@ def test_get_open_positions_raises_when_mt5_query_fails(
     conn = MT5Connector()
     conn.connect()
 
-    with pytest.raises(RuntimeError, match="positions unavailable"):
+    with pytest.raises(AdapterError, match="positions unavailable"):
         conn.get_open_positions(magic=202612)
     conn.shutdown()
 

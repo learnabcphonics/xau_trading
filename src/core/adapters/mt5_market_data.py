@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from src.market_data import MarketDataProvider, SymbolInfo
+from src.core.errors import AdapterError
 
 from .mt5_session import MT5Session
 
@@ -12,14 +13,14 @@ class MT5MarketDataAdapter(MarketDataProvider):
 
     def get_symbol_info(self, symbol: str) -> SymbolInfo:
         if not self._session.is_connected():
-            raise RuntimeError("MT5 chưa kết nối.")
+            raise AdapterError("MT5 chưa kết nối.")
         if not self._mt5.symbol_select(symbol, True):
-            raise RuntimeError(f"Không kích hoạt được symbol '{symbol}': {self._mt5.last_error()}")
+            raise AdapterError(f"Không kích hoạt được symbol '{symbol}': {self._mt5.last_error()}")
 
         info = self._mt5.symbol_info(symbol)
         tick = self._mt5.symbol_info_tick(symbol)
         if info is None or tick is None:
-            raise RuntimeError(f"Không lấy được symbol_info hoặc tick cho '{symbol}'")
+            raise AdapterError(f"Không lấy được symbol_info hoặc tick cho '{symbol}'")
 
         tick_size = float(info.trade_tick_size)
         tick_value = (

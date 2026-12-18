@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 from typing import TypeAlias
 
+from src.core.errors import PersistenceError
+
 Migration: TypeAlias = Callable[[sqlite3.Connection], None]
 
 
@@ -75,7 +77,7 @@ class SQLiteDatabase:
             ).fetchone()
             if row is None:
                 if legacy_version > latest_version:
-                    raise RuntimeError(
+                    raise PersistenceError(
                         f"{namespace} database schema version {legacy_version} "
                         f"is newer than supported ({latest_version})."
                     )
@@ -89,7 +91,7 @@ class SQLiteDatabase:
                 current_version = int(row["version"])
 
             if current_version > latest_version:
-                raise RuntimeError(
+                raise PersistenceError(
                     f"{namespace} database schema version {current_version} "
                     f"is newer than supported ({latest_version})."
                 )
@@ -98,7 +100,7 @@ class SQLiteDatabase:
                 if version <= current_version:
                     continue
                 if version != current_version + 1:
-                    raise RuntimeError(
+                    raise PersistenceError(
                         f"Missing {namespace} database migration "
                         f"{current_version + 1}."
                     )
@@ -116,4 +118,4 @@ class SQLiteDatabase:
 
     def _ensure_open(self) -> None:
         if self._closed:
-            raise RuntimeError("SQLite database is closed.")
+            raise PersistenceError("SQLite database is closed.")

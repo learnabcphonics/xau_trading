@@ -5,6 +5,7 @@ import sqlite3
 import pytest
 
 from src.core.database import SQLiteDatabase
+from src.core.errors import PersistenceError
 
 
 def test_transaction_rolls_back_when_an_error_occurs(tmp_path):
@@ -19,6 +20,15 @@ def test_transaction_rolls_back_when_an_error_occurs(tmp_path):
         with pytest.raises(sqlite3.OperationalError, match="no such table"):
             connection.execute("SELECT * FROM sample")
     database.close()
+
+
+def test_closed_database_raises_a_compatible_persistence_error(tmp_path):
+    database = SQLiteDatabase(tmp_path / "closed.sqlite3")
+    database.close()
+
+    with pytest.raises(PersistenceError, match="SQLite database is closed"):
+        with database.session():
+            pass
 
 
 def test_migrations_are_applied_once_per_namespace(tmp_path):
