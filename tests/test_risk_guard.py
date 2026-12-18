@@ -15,8 +15,9 @@ from src.core.adapters.base import (
 )
 from src.core.adapters.mt5_connector import MT5Connector
 from src.risk.guard import RiskGuard
-from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
+from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
+from tests.risk_config_helpers import make_test_risk_config
 
 
 def _to_msc(dt_utc: datetime) -> int:
@@ -68,7 +69,7 @@ def test_unsynced_empty_history_does_not_advance_persistence_watermark(tmp_path)
     previous_watermark = store.get_history_watermark_msc(account_key, magic)
 
     guard = RiskGuard(
-        config=RiskConfig(block_when_history_unsynced=True),
+        config=make_test_risk_config(block_when_history_unsynced=True),
         persistence=store,
         account_key=account_key,
         magic=magic,
@@ -114,7 +115,7 @@ def test_partial_history_missing_accepted_ticket_blocks_and_preserves_watermark(
             reason="allowed",
             evaluated_at_utc=now,
         ),
-        RiskConfig(),
+        make_test_risk_config(),
     )
     store.record_execution_event(
         prior_decision_id,
@@ -124,7 +125,7 @@ def test_partial_history_missing_accepted_ticket_blocks_and_preserves_watermark(
     )
 
     guard = RiskGuard(
-        config=RiskConfig(block_when_history_unsynced=False),
+        config=make_test_risk_config(block_when_history_unsynced=False),
         persistence=store,
         account_key=account_key,
         magic=magic,
@@ -181,7 +182,7 @@ def test_partial_history_missing_persisted_position_blocks_and_preserves_waterma
     store.sync_closed_positions(account_key, magic, [persisted_close], now)
     previous_watermark = store.get_history_watermark_msc(account_key, magic)
     guard = RiskGuard(
-        config=RiskConfig(block_when_history_unsynced=False),
+        config=make_test_risk_config(block_when_history_unsynced=False),
         persistence=store,
         account_key=account_key,
         magic=magic,
@@ -297,7 +298,7 @@ def test_guard_blocks_when_projected_open_risk_exceeds_max_total_open_risk_pct()
     # Equity = 1000.0; lệnh mới risk 1.0% = $10; lệnh đang mở risk $35 (3.5%)
     # Tổng dự kiến = $45 (4.5%) > max_total_open_risk_pct (4.0%)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             risk_per_trade_pct=1.0,
             max_open_positions=5,
             max_positions_per_symbol=5,
@@ -366,7 +367,7 @@ def test_guard_blocks_when_projected_open_risk_exceeds_max_total_open_risk_pct()
 def test_guard_blocks_new_trade_when_existing_position_risk_cannot_be_quantified():
     now = datetime(2026, 12, 17, 4, 0, 0, tzinfo=timezone.utc)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             max_open_positions=5,
             max_positions_per_symbol=5,
             max_total_open_risk_pct=100.0,
@@ -420,7 +421,7 @@ def test_guard_blocks_when_required_margin_exceeds_usable_free_margin():
     # Broker margin calculator returns $120 per lot -> required_margin = $1200.
     # free_margin = 1000.0, buffer = 20% -> usable_free_margin = 800.0 (< 1200.0)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             risk_per_trade_pct=2.0,
             max_total_open_risk_pct=10.0,
             min_free_margin_buffer_pct=20.0,
@@ -468,7 +469,7 @@ def test_guard_blocks_when_required_margin_cannot_be_verified(
 ):
     now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
     guard = RiskGuard(
-        RiskConfig(max_total_open_risk_pct=100.0),
+        make_test_risk_config(max_total_open_risk_pct=100.0),
         margin_calculator=margin_calculator,
     )
     connector = FakeMT5ConnectorWithMargin()
@@ -523,7 +524,7 @@ def test_guard_blocks_when_consecutive_loss_limit_is_reached():
         ),
     ]
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             max_consecutive_losses=2,
             max_daily_loss_pct=10.0,
             max_total_open_risk_pct=10.0,
@@ -592,7 +593,7 @@ def test_guard_resets_consecutive_loss_count_after_non_loss():
             close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
         ),
     ]
-    guard = RiskGuard(RiskConfig(max_consecutive_losses=2))
+    guard = RiskGuard(make_test_risk_config(max_consecutive_losses=2))
     connector = FakeMT5ConnectorWithMargin(closed_positions=closed_positions)
 
     snapshot = guard.build_snapshot(
@@ -614,7 +615,7 @@ def test_guard_uses_millisecond_close_time_for_daily_realized_pnl():
         net_pnl=-12.5,
         close_time_msc=_to_msc(datetime(2026, 12, 17, 3, 0, tzinfo=timezone.utc)),
     )
-    guard = RiskGuard(RiskConfig())
+    guard = RiskGuard(make_test_risk_config())
     connector = FakeMT5ConnectorWithMargin(closed_positions=[closed_position])
 
     snapshot = guard.build_snapshot(
@@ -637,7 +638,7 @@ def test_guard_respects_include_unrealized_daily_loss_setting(
 ):
     now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             risk_per_trade_pct=0.1,
             max_daily_loss_pct=2.0,
             max_total_open_risk_pct=100.0,
@@ -688,7 +689,7 @@ def test_guard_uses_balance_or_equity_as_no_persistence_daily_capital(
 ):
     now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
     guard = RiskGuard(
-        RiskConfig(max_daily_loss_pct=2.0, max_total_open_risk_pct=100.0)
+        make_test_risk_config(max_daily_loss_pct=2.0, max_total_open_risk_pct=100.0)
     )
     snapshot = guard.build_snapshot(
         connector=FakeMT5ConnectorWithMargin(
@@ -732,7 +733,7 @@ def test_guard_uses_persisted_day_start_equity_after_restart(tmp_path):
 
     store = RiskPersistence(database_path)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             max_daily_loss_pct=2.0,
             max_total_open_risk_pct=100.0,
             min_free_margin_buffer_pct=0.0,
@@ -795,7 +796,7 @@ def test_guard_resets_persisted_day_start_equity_on_new_utc_date(tmp_path):
 
     store = RiskPersistence(database_path)
     guard = RiskGuard(
-        RiskConfig(),
+        make_test_risk_config(),
         persistence=store,
         account_key="demo:123",
         magic=12345,
@@ -818,7 +819,7 @@ def test_guard_resets_persisted_day_start_equity_on_new_utc_date(tmp_path):
 
 def test_guard_blocks_buy_with_stop_loss_above_entry():
     now = datetime(2026, 12, 17, 4, 0, tzinfo=timezone.utc)
-    guard = RiskGuard(RiskConfig())
+    guard = RiskGuard(make_test_risk_config())
     connector = FakeMT5ConnectorWithMargin()
     spec = _make_symbol_info(symbol="XAUUSD.f")
     snapshot = guard.build_snapshot(
@@ -864,7 +865,7 @@ def test_guard_restores_loss_streak_after_restart(tmp_path):
     database_path = tmp_path / "risk.sqlite3"
     first_store = RiskPersistence(database_path)
     first_guard = RiskGuard(
-        RiskConfig(max_consecutive_losses=2),
+        make_test_risk_config(max_consecutive_losses=2),
         persistence=first_store,
         account_key="demo:123",
         magic=12345,
@@ -880,7 +881,7 @@ def test_guard_restores_loss_streak_after_restart(tmp_path):
 
     restarted_store = RiskPersistence(database_path)
     restarted_guard = RiskGuard(
-        RiskConfig(max_consecutive_losses=2),
+        make_test_risk_config(max_consecutive_losses=2),
         persistence=restarted_store,
         account_key="demo:123",
         magic=12345,
@@ -905,7 +906,7 @@ def test_guard_blocks_drawdown_from_persisted_equity_peak(tmp_path):
 
     store = RiskPersistence(database_path)
     guard = RiskGuard(
-        RiskConfig(
+        make_test_risk_config(
             max_daily_loss_pct=100.0,
             max_drawdown_pct=10.0,
             max_total_open_risk_pct=100.0,

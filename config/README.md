@@ -1,8 +1,8 @@
 # Configuration
 
-The YAML files in this directory are loaded by
-[`ConfigManager`](../src/core/config/manager.py), which creates one validated
-[`AppSettings`](../src/core/config/settings.py) object for the application.
+[`ConfigLoader`](../src/core/config/loader.py) reads YAML files into raw
+dictionaries. [`ConfigManager`](../src/core/config/manager.py) coordinates
+source precedence and creates the validated configuration objects.
 Settings are merged in this order, with later sources taking precedence:
 
 1. `config/base.yaml`
@@ -15,15 +15,22 @@ Settings are merged in this order, with later sources taking precedence:
 6. CLI overrides passed to `ConfigManager.load()`
 
 The YAML files group related settings under `mt5`, `market_data`, `risk`, and
-`execution`. The research, strategy, backtesting, and monitoring files reserve
+`execution`. All `RiskConfig` fields are required in `risk.yaml` and validated
+by `ConfigManager`; risk values are not duplicated in `AppSettings`. The
+research, strategy, backtesting, and monitoring files reserve
 the planned locations for those subsystems; their schemas will be added with
 those features. Secrets should be supplied through the provider or environment,
 not committed to YAML. Unknown keys and invalid values are reported rather than
 silently ignored.
 
-Existing startup code can continue using `AppSettings.from_env()`. Other entry
-points can inject configuration sources directly:
+`ConfigManager.load()` returns both app settings and the single validated risk
+configuration. Existing code that only needs application settings can continue
+using `AppSettings.from_env()`. Other entry points can inject sources directly:
 
 ```python
-settings = ConfigManager().load(cli_overrides={"symbol": "XAUUSD.f"})
+config = ConfigManager().load(
+    cli_overrides={"market_data": {"symbol": "XAUUSD.f"}}
+)
+settings = config.app_settings
+risk_config = config.risk_config
 ```

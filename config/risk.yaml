@@ -3,9 +3,12 @@ risk:
   max_daily_loss_pct: 2.0
   risk_per_trade_pct: 0.5
   reduced_risk_pct: 0.25
+  sl_buffer_mult: 1.15
   max_total_open_risk_pct: 1.5
   max_consecutive_losses: 3
   max_open_positions: 3
+  max_positions_per_symbol: 1
+  min_free_margin_buffer_pct: 20.0
   max_spread_points: 40
   lookback_days: 1
   forward_minutes: 5

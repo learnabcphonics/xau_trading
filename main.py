@@ -12,6 +12,7 @@ from src.core.adapters.base import (
     SymbolInfo,
     TradeIntent,
 )
+from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
 from src.core.adapters.mt5_connector import MT5Connector
 from src.risk.guard import RiskGuard
@@ -368,7 +369,9 @@ def main(
         raise ValueError("max_cycles=None chỉ được dùng với sync_only=True.")
 
     logger = setup_logger("logs")
-    settings = AppSettings.from_env()
+    application_config = ConfigManager().load()
+    settings = application_config.app_settings
+    risk_config = application_config.risk_config
 
     connector = MT5Connector(
         login=settings.mt5_login,
@@ -397,7 +400,7 @@ def main(
             magic=settings.magic_number,
         )
         guard = RiskGuard(
-            config=settings.to_risk_config(),
+            config=risk_config,
             persistence=persistence,
             account_key=account_key,
             magic=settings.magic_number,

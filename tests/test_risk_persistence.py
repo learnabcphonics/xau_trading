@@ -23,8 +23,9 @@ from main import run_once, run_sync_only
 from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
 from src.risk.guard import RiskGuard
-from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
+from src.risk.models import AccountRiskSnapshot, RiskDecision
 from src.risk.repositories import RiskRepository as RiskPersistence
+from tests.risk_config_helpers import make_test_risk_config
 
 
 def test_allow_live_trading_is_opt_in(monkeypatch):
@@ -175,7 +176,7 @@ def test_history_sync_reconciles_existing_position_values(tmp_path):
 
 def test_risk_guard_persists_decision_and_execution_event(tmp_path):
     store = RiskPersistence(tmp_path / "risk.sqlite3")
-    config = RiskConfig()
+    config = make_test_risk_config()
     guard = RiskGuard(
         config=config,
         persistence=store,
@@ -298,7 +299,7 @@ def test_legacy_accepted_event_blocks_duplicate_order_submission(tmp_path):
         reason="",
         evaluated_at_utc=now,
     )
-    config = RiskConfig()
+    config = make_test_risk_config()
     accepted_decision_id = store.record_decision(
         "demo:123", 12345, intent, decision, config
     )
@@ -389,8 +390,6 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
         price_digits=2,
         magic_number=12345,
     )
-    assert settings.to_risk_config().max_total_open_risk_pct == settings.max_open_risk_pct
-    assert settings.to_risk_config().max_drawdown_pct == settings.max_drawdown_pct
     connector = Mock()
     connector.get_account_metrics.return_value = (1000.0, 1000.0)
     connector.get_free_margin.return_value = 1000.0
@@ -413,7 +412,7 @@ def test_main_run_once_audits_allowed_dry_run_without_sending_order(tmp_path):
 
     persistence = RiskPersistence(database_path)
     guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -474,7 +473,7 @@ def test_sync_only_loop_updates_risk_state_without_sending_orders(tmp_path):
 
     persistence = RiskPersistence(tmp_path / "risk.sqlite3")
     guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -540,7 +539,7 @@ def test_sync_only_retries_transient_mt5_errors(
 
     persistence = RiskPersistence(tmp_path / f"{failure_point}.sqlite3")
     guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -644,7 +643,7 @@ def test_run_once_requires_live_opt_in_and_verified_account(
 
     persistence = RiskPersistence(tmp_path / "risk.sqlite3")
     guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -705,7 +704,7 @@ def test_run_once_blocks_when_history_is_not_synced(tmp_path):
     )
     persistence = RiskPersistence(tmp_path / "risk.sqlite3")
     guard = RiskGuard(
-        config=RiskConfig(block_when_history_unsynced=True),
+        config=make_test_risk_config(block_when_history_unsynced=True),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -774,7 +773,7 @@ def test_run_once_does_not_send_when_mt5_state_cannot_be_read(
 
     persistence = RiskPersistence(tmp_path / f"{failure_point}.sqlite3")
     guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=persistence,
         account_key="demo:123",
         magic=12345,
@@ -848,7 +847,7 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
 
     first_store = RiskPersistence(database_path)
     first_guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=first_store,
         account_key="demo:123",
         magic=12345,
@@ -896,7 +895,7 @@ def test_run_once_blocks_retry_after_restart_when_dispatch_outcome_is_unknown(
 
     restarted_store = RiskPersistence(database_path)
     restarted_guard = RiskGuard(
-        config=RiskConfig(),
+        config=make_test_risk_config(),
         persistence=restarted_store,
         account_key="demo:123",
         magic=12345,

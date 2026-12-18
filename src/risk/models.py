@@ -7,20 +7,22 @@ from typing import Optional
 
 @dataclass(frozen=True)
 class RiskConfig:
-    risk_per_trade_pct: float = 1.0
-    max_daily_loss_pct: float = 3.0
-    max_drawdown_pct: float = 0.0
-    max_consecutive_losses: int = 3
-    max_open_positions: int = 3
-    max_positions_per_symbol: int = 1
-    max_total_open_risk_pct: float = 4.0
-    min_free_margin_buffer_pct: float = 20.0
-    max_spread_points: int = 60
-    lookback_days: int = 1
-    forward_minutes: int = 5
-    fallback_lot: float = 0.01
-    include_unrealized_in_daily_loss: bool = False
-    block_when_history_unsynced: bool = False
+    risk_per_trade_pct: float
+    max_daily_loss_pct: float
+    max_drawdown_pct: float
+    reduced_risk_pct: float
+    sl_buffer_mult: float
+    max_consecutive_losses: int
+    max_open_positions: int
+    max_positions_per_symbol: int
+    max_total_open_risk_pct: float
+    min_free_margin_buffer_pct: float
+    max_spread_points: int
+    lookback_days: int
+    forward_minutes: int
+    fallback_lot: float
+    include_unrealized_in_daily_loss: bool
+    block_when_history_unsynced: bool
 
 
 @dataclass(frozen=True)

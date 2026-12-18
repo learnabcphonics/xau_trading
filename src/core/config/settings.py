@@ -6,8 +6,6 @@ from typing import Any, Mapping, Optional, Union, get_args, get_origin, get_type
 
 from dotenv import load_dotenv
 
-from src.risk.models import RiskConfig
-
 load_dotenv()
 
 
@@ -20,30 +18,16 @@ class AppSettings:
     symbol: str
 
     price_digits: Optional[int] = None
-    max_drawdown_pct: float = 10.0
-    soft_daily_loss_pct: float = 2.0
-    base_risk_pct: float = 0.5
-    reduced_risk_pct: float = 0.25
-    max_open_risk_pct: float = 1.5
-    sl_buffer_mult: float = 1.15
-    max_spread_points: int = 40
     magic_number: int = 202612
     state_file: str = "runtime_state.json"
     risk_state_db: str = "risk_state.sqlite3"
     allow_live_trading: bool = False
-    max_consecutive_losses: int = 3
-    max_open_positions: int = 3
-    risk_lookback_days: int = 1
-    risk_forward_minutes: int = 5
-    risk_fallback_lot: float = 0.01
-    risk_include_unrealized_in_daily_loss: bool = False
-    risk_block_when_history_unsynced: bool = False
 
     @classmethod
     def from_env(cls) -> "AppSettings":
         from .manager import ConfigManager
 
-        return ConfigManager().load()
+        return ConfigManager().load().app_settings
 
     @classmethod
     def from_mapping(cls, values: Mapping[str, Any]) -> "AppSettings":
@@ -80,47 +64,6 @@ class AppSettings:
             raise ValueError("price_digits không được âm.")
         if self.magic_number < 0:
             raise ValueError("magic_number không được âm.")
-        if self.max_spread_points < 0:
-            raise ValueError("max_spread_points không được âm.")
-        if self.max_consecutive_losses < 0:
-            raise ValueError("max_consecutive_losses không được âm.")
-        if self.max_open_positions < 1:
-            raise ValueError("max_open_positions phải lớn hơn 0.")
-        if self.risk_lookback_days < 1:
-            raise ValueError("risk_lookback_days phải lớn hơn 0.")
-        if self.risk_forward_minutes < 0:
-            raise ValueError("risk_forward_minutes không được âm.")
-        if self.risk_fallback_lot <= 0:
-            raise ValueError("risk_fallback_lot phải lớn hơn 0.")
-        if self.sl_buffer_mult <= 0:
-            raise ValueError("sl_buffer_mult phải lớn hơn 0.")
-
-        percentages = {
-            "max_drawdown_pct": self.max_drawdown_pct,
-            "soft_daily_loss_pct": self.soft_daily_loss_pct,
-            "base_risk_pct": self.base_risk_pct,
-            "reduced_risk_pct": self.reduced_risk_pct,
-            "max_open_risk_pct": self.max_open_risk_pct,
-        }
-        for name, value in percentages.items():
-            if not math.isfinite(value) or not 0 <= value <= 100:
-                raise ValueError(f"{name} phải nằm trong khoảng từ 0 đến 100.")
-
-    def to_risk_config(self) -> RiskConfig:
-        return RiskConfig(
-            risk_per_trade_pct=self.base_risk_pct,
-            max_daily_loss_pct=self.soft_daily_loss_pct,
-            max_drawdown_pct=self.max_drawdown_pct,
-            max_consecutive_losses=self.max_consecutive_losses,
-            max_open_positions=self.max_open_positions,
-            max_total_open_risk_pct=self.max_open_risk_pct,
-            max_spread_points=self.max_spread_points,
-            lookback_days=self.risk_lookback_days,
-            forward_minutes=self.risk_forward_minutes,
-            fallback_lot=self.risk_fallback_lot,
-            include_unrealized_in_daily_loss=self.risk_include_unrealized_in_daily_loss,
-            block_when_history_unsynced=self.risk_block_when_history_unsynced,
-        )
 
 
 def _coerce_value(name: str, value: Any, expected_type: Any) -> Any:

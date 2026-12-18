@@ -1,4 +1,3 @@
 execution:
   allow_live_trading: false
   magic_number: 202612
-  sl_buffer_mult: 1.15

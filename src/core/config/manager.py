@@ -1,13 +1,21 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass, fields
+import math
 import os
 from pathlib import Path
-from typing import Any, Optional, Protocol
+from typing import Any, Optional, Protocol, get_type_hints
 
-import yaml
+from src.risk.models import RiskConfig
+from .loader import ConfigLoader
+from .settings import AppSettings, _coerce_value
 
-from .settings import AppSettings
+
+@dataclass(frozen=True)
+class ApplicationConfig:
+    app_settings: AppSettings
+    risk_config: RiskConfig
 
 
 class SecretProvider(Protocol):
@@ -16,88 +24,33 @@ class SecretProvider(Protocol):
         ...
 
 
-_SETTING_NAMES = {
-    field_name.upper(): field_name
-    for field_name in (
-        "mt5_login",
-        "mt5_password",
-        "mt5_server",
-        "mt5_path",
-        "symbol",
-        "price_digits",
-        "max_drawdown_pct",
-        "soft_daily_loss_pct",
-        "base_risk_pct",
-        "reduced_risk_pct",
-        "max_open_risk_pct",
-        "sl_buffer_mult",
-        "max_spread_points",
-        "magic_number",
-        "state_file",
-        "risk_state_db",
-        "allow_live_trading",
-        "max_consecutive_losses",
-        "max_open_positions",
-        "risk_lookback_days",
-        "risk_forward_minutes",
-        "risk_fallback_lot",
-        "risk_include_unrealized_in_daily_loss",
-        "risk_block_when_history_unsynced",
-    )
-}
+_APP_SETTING_NAMES = {field.name.upper(): field.name for field in fields(AppSettings)}
+_RISK_SETTING_NAMES = {field.name.upper(): field.name for field in fields(RiskConfig)}
+_SETTING_NAMES = {**_APP_SETTING_NAMES, **_RISK_SETTING_NAMES}
 _SETTING_NAMES.update(
     {
-        "MT5_LOGIN": "mt5_login",
-        "MT5_PASSWORD": "mt5_password",
-        "MT5_SERVER": "mt5_server",
-        "MT5_PATH": "mt5_path",
-        "SYMBOL": "symbol",
-        "PRICE_DIGITS": "price_digits",
-        "MAX_DRAWDOWN_PCT": "max_drawdown_pct",
-        "SOFT_DAILY_LOSS_PCT": "soft_daily_loss_pct",
-        "BASE_RISK_PCT": "base_risk_pct",
-        "REDUCED_RISK_PCT": "reduced_risk_pct",
-        "MAX_OPEN_RISK_PCT": "max_open_risk_pct",
-        "SL_BUFFER_MULT": "sl_buffer_mult",
-        "MAX_SPREAD_POINTS": "max_spread_points",
-        "MAGIC_NUMBER": "magic_number",
-        "STATE_FILE": "state_file",
-        "RISK_STATE_DB": "risk_state_db",
-        "ALLOW_LIVE_TRADING": "allow_live_trading",
-        "MAX_CONSECUTIVE_LOSSES": "max_consecutive_losses",
-        "MAX_OPEN_POSITIONS": "max_open_positions",
-        "RISK_LOOKBACK_DAYS": "risk_lookback_days",
-        "RISK_FORWARD_MINUTES": "risk_forward_minutes",
-        "RISK_FALLBACK_LOT": "risk_fallback_lot",
-        "RISK_INCLUDE_UNREALIZED_IN_DAILY_LOSS": (
-            "risk_include_unrealized_in_daily_loss"
-        ),
-        "RISK_BLOCK_WHEN_HISTORY_UNSYNCED": "risk_block_when_history_unsynced",
+        "SOFT_DAILY_LOSS_PCT": "max_daily_loss_pct",
+        "BASE_RISK_PCT": "risk_per_trade_pct",
+        "MAX_OPEN_RISK_PCT": "max_total_open_risk_pct",
+        "RISK_LOOKBACK_DAYS": "lookback_days",
+        "RISK_FORWARD_MINUTES": "forward_minutes",
+        "RISK_FALLBACK_LOT": "fallback_lot",
+        "RISK_INCLUDE_UNREALIZED_IN_DAILY_LOSS": "include_unrealized_in_daily_loss",
+        "RISK_BLOCK_WHEN_HISTORY_UNSYNCED": "block_when_history_unsynced",
     }
 )
+_RISK_FIELD_NAMES = {field.name for field in fields(RiskConfig)}
+_APP_FIELD_NAMES = {field.name for field in fields(AppSettings)}
 _SECTION_ALIASES = {
+    **{f"risk.{name}": name for name in _RISK_FIELD_NAMES},
     "mt5.login": "mt5_login",
     "mt5.password": "mt5_password",
     "mt5.server": "mt5_server",
     "mt5.path": "mt5_path",
-    "risk.max_drawdown_pct": "max_drawdown_pct",
-    "risk.max_daily_loss_pct": "soft_daily_loss_pct",
-    "risk.risk_per_trade_pct": "base_risk_pct",
-    "risk.reduced_risk_pct": "reduced_risk_pct",
-    "risk.max_total_open_risk_pct": "max_open_risk_pct",
-    "risk.max_consecutive_losses": "max_consecutive_losses",
-    "risk.max_open_positions": "max_open_positions",
-    "risk.max_spread_points": "max_spread_points",
-    "risk.lookback_days": "risk_lookback_days",
-    "risk.forward_minutes": "risk_forward_minutes",
-    "risk.fallback_lot": "risk_fallback_lot",
-    "risk.include_unrealized_in_daily_loss": (
-        "risk_include_unrealized_in_daily_loss"
-    ),
-    "risk.block_when_history_unsynced": "risk_block_when_history_unsynced",
+    "risk.daily_loss_pct": "max_daily_loss_pct",
+    "risk.base_risk_pct": "risk_per_trade_pct",
     "execution.allow_live_trading": "allow_live_trading",
     "execution.magic_number": "magic_number",
-    "execution.sl_buffer_mult": "sl_buffer_mult",
     "market_data.symbol": "symbol",
     "market_data.price_digits": "price_digits",
 }
@@ -132,8 +85,11 @@ class ConfigManager:
         if not self.environment or Path(self.environment).name != self.environment:
             raise ValueError("APP_ENV phải là tên môi trường hợp lệ.")
         self.secret_provider = secret_provider
+        self.loader = ConfigLoader()
 
-    def load(self, cli_overrides: Optional[Mapping[str, Any]] = None) -> AppSettings:
+    def load(
+        self, cli_overrides: Optional[Mapping[str, Any]] = None
+    ) -> ApplicationConfig:
         values: dict[str, Any] = {}
         self._merge_yaml(values, self.config_dir / "base.yaml")
         for filename in self._DOMAIN_FILES:
@@ -155,21 +111,70 @@ class ConfigManager:
         if cli_overrides is not None:
             values.update(_normalize_mapping(cli_overrides))
 
-        return AppSettings.from_mapping(values)
+        app_values = {
+            key: value for key, value in values.items() if key in _APP_FIELD_NAMES
+        }
+        risk_values = {
+            key: value for key, value in values.items() if key in _RISK_FIELD_NAMES
+        }
+        return ApplicationConfig(
+            app_settings=AppSettings.from_mapping(app_values),
+            risk_config=_build_risk_config(risk_values),
+        )
 
     def _merge_yaml(self, values: dict[str, Any], path: Path) -> None:
-        if not path.exists():
-            return
-        try:
-            with path.open("r", encoding="utf-8") as config_file:
-                document = yaml.safe_load(config_file)
-        except (OSError, yaml.YAMLError) as error:
-            raise ValueError(f"Không thể đọc cấu hình YAML {path}: {error}") from error
-        if document is None:
-            return
-        if not isinstance(document, Mapping):
-            raise ValueError(f"Cấu hình YAML {path} phải là một object.")
+        document = self.loader.load_yaml(path)
         values.update(_normalize_mapping(document))
+
+
+def _build_risk_config(values: Mapping[str, Any]) -> RiskConfig:
+    missing = sorted(_RISK_FIELD_NAMES - values.keys())
+    if missing:
+        raise ValueError(
+            "Thiếu cấu hình Risk bắt buộc: " + ", ".join(missing) + "."
+        )
+
+    hints = get_type_hints(RiskConfig)
+    parsed = {
+        field.name: _coerce_value(
+            f"risk.{field.name}", values[field.name], hints[field.name]
+        )
+        for field in fields(RiskConfig)
+    }
+    config = RiskConfig(**parsed)
+    _validate_risk_config(config)
+    return config
+
+
+def _validate_risk_config(config: RiskConfig) -> None:
+    percentages = {
+        "risk_per_trade_pct": config.risk_per_trade_pct,
+        "max_daily_loss_pct": config.max_daily_loss_pct,
+        "max_drawdown_pct": config.max_drawdown_pct,
+        "reduced_risk_pct": config.reduced_risk_pct,
+        "max_total_open_risk_pct": config.max_total_open_risk_pct,
+        "min_free_margin_buffer_pct": config.min_free_margin_buffer_pct,
+    }
+    for name, value in percentages.items():
+        if not math.isfinite(value) or not 0 <= value <= 100:
+            raise ValueError(f"risk.{name} phải nằm trong khoảng từ 0 đến 100.")
+
+    if not math.isfinite(config.sl_buffer_mult) or config.sl_buffer_mult <= 0:
+        raise ValueError("risk.sl_buffer_mult phải lớn hơn 0.")
+    if config.max_consecutive_losses < 0:
+        raise ValueError("risk.max_consecutive_losses không được âm.")
+    if config.max_open_positions < 1:
+        raise ValueError("risk.max_open_positions phải lớn hơn 0.")
+    if config.max_positions_per_symbol < 1:
+        raise ValueError("risk.max_positions_per_symbol phải lớn hơn 0.")
+    if config.max_spread_points < 0:
+        raise ValueError("risk.max_spread_points không được âm.")
+    if config.lookback_days < 1:
+        raise ValueError("risk.lookback_days phải lớn hơn 0.")
+    if config.forward_minutes < 0:
+        raise ValueError("risk.forward_minutes không được âm.")
+    if not math.isfinite(config.fallback_lot) or config.fallback_lot <= 0:
+        raise ValueError("risk.fallback_lot phải lớn hơn 0.")
 
 
 def _canonical_key(key: str) -> Optional[str]:
