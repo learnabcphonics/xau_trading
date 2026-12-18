@@ -48,6 +48,8 @@ xau_trading/
 │   │   │   ├── __init__.py
 │   │   │   └── clock.py
 │   │   ├── database/
+│   │   │   ├── __init__.py
+│   │   │   └── sqlite.py
 │   │   ├── security/
 │   │   ├── events/
 │   │   └── container.py
@@ -110,3 +112,13 @@ conversion, server-offset, and history-window helpers used by adapters and
 domain modules. Its `Clock` interface has `SystemClock` for live operation and
 `SimulationClock` for deterministic, forward-only backtests; it does not own
 broker session calendars or candle boundaries.
+
+`src/core/database` responsibilities:
+
+| Component | Responsibility | Must not do |
+|---|---|---|
+| `sqlite.py` | Own SQLite connections, sessions, transactions, and namespaced migrations | Define domain tables or business queries |
+| `__init__.py` | Export `SQLiteDatabase` and the `Migration` type | Open connections or initialize schemas |
+
+Core database code provides storage infrastructure; domain repositories such
+as `src/risk/repositories/RiskRepository` own their tables and queries.
