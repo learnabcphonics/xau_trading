@@ -10,8 +10,8 @@ import sqlite3
 from typing import Iterator, Optional
 from uuid import uuid4
 
-from connectors.base import ClosedPositionSummary, TradeIntent
-from risk.models import RiskConfig, RiskDecision
+from src.core.adapters.base import ClosedPositionSummary, TradeIntent
+from .models import RiskConfig, RiskDecision
 from time_service import ensure_utc, utc_date_key
 
 

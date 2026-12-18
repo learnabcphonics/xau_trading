@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from connectors import AccountTradeMode, MT5Connector, OrderSide, TradeIntent
-import connectors.mt5_connector as mt5_connector_module
+from src.core.adapters import AccountTradeMode, MT5Connector, OrderSide, TradeIntent
+import src.core.adapters.mt5_connector as mt5_connector_module
 
 @dataclass
 class _DummyAccount:
@@ -525,10 +525,12 @@ def test_closed_history_uses_server_clock_and_normalizes_close_time(
 
 def test_closed_history_fails_closed_when_reference_tick_does_not_advance(
     fake_mt5: _FakeMT5Module,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake_mt5.tick_time_msc = int(
         (datetime.now(timezone.utc) - timedelta(hours=1)).timestamp() * 1000
     )
+    monkeypatch.setattr(mt5_connector_module.time, "sleep", lambda _seconds: None)
     conn = MT5Connector(history_reference_symbol="XAUUSD.f")
     conn.connect()
 
@@ -538,6 +540,38 @@ def test_closed_history_fails_closed_when_reference_tick_does_not_advance(
             from_utc=datetime.now(timezone.utc) - timedelta(days=1),
         )
     assert fake_mt5.history_query_ranges == []
+    conn.shutdown()
+
+
+def test_closed_history_waits_for_a_later_reference_tick(
+    fake_mt5: _FakeMT5Module,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime.now(timezone.utc)
+    offset = timedelta(hours=2)
+    fake_mt5.tick_time_msc = int((now + offset).timestamp() * 1000)
+    sleep_calls = 0
+
+    def advance_tick_after_delay(_seconds: float) -> None:
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls == 3:
+            fake_mt5.tick_time_msc += 1000
+
+    monkeypatch.setattr(
+        mt5_connector_module.time, "sleep", advance_tick_after_delay
+    )
+    conn = MT5Connector(history_reference_symbol="XAUUSD.f")
+    conn.connect()
+
+    closed = conn.get_closed_positions_by_magic(
+        magic=202612,
+        from_utc=now - timedelta(hours=1),
+    )
+
+    assert closed == []
+    assert sleep_calls == 3
+    assert fake_mt5.history_query_ranges
     conn.shutdown()
 
 

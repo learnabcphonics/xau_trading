@@ -5,17 +5,17 @@ from pathlib import Path
 import time
 from typing import Optional
 
-from config.settings import AppSettings
-from connectors.base import (
+from src.core.adapters.base import (
     AccountTradingInfo,
     AccountTradeMode,
     OrderSide,
     SymbolInfo,
     TradeIntent,
 )
-from connectors.mt5_connector import MT5Connector
-from risk.guard import RiskGuard
-from risk.persistence import RiskPersistence
+from src.core.config.settings import AppSettings
+from src.core.adapters.mt5_connector import MT5Connector
+from src.risk.guard import RiskGuard
+from src.risk.persistence import RiskPersistence
 
 
 def setup_logger(log_dir: str = "logs") -> logging.Logger:

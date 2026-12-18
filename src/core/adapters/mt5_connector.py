@@ -7,7 +7,7 @@ import time
 from typing import Optional
 import MetaTrader5 as mt5  # type: ignore[import-not-found]
 
-from connectors.base import (
+from .base import (
     AccountTradeMode,
     AccountTradingInfo,
     BaseBrokerConnector,
@@ -20,6 +20,9 @@ from connectors.base import (
     TradeIntent,
 )
 from time_service import ensure_utc
+
+_REFERENCE_TICK_POLL_SECONDS = 0.25
+_REFERENCE_TICK_MAX_WAIT_SECONDS = 5.0
 
 
 @dataclass
@@ -668,16 +671,26 @@ class MT5Connector(BaseBrokerConnector):
                 f"Không xác định được giờ server MT5 từ tick '{self.history_reference_symbol}'."
             )
 
-        time.sleep(1.0)
-        second_tick = mt5.symbol_info_tick(self.history_reference_symbol)  # type: ignore[attr-defined]
-        tick_time_msc = (
-            int(getattr(second_tick, "time_msc", 0) or 0)
-            if second_tick is not None
-            else 0
+        max_polls = int(
+            _REFERENCE_TICK_MAX_WAIT_SECONDS / _REFERENCE_TICK_POLL_SECONDS
         )
-        if tick_time_msc <= first_tick_time_msc:
+        tick_time_msc = first_tick_time_msc
+        for _ in range(max_polls):
+            time.sleep(_REFERENCE_TICK_POLL_SECONDS)
+            second_tick = mt5.symbol_info_tick(  # type: ignore[attr-defined]
+                self.history_reference_symbol
+            )
+            tick_time_msc = (
+                int(getattr(second_tick, "time_msc", 0) or 0)
+                if second_tick is not None
+                else 0
+            )
+            if tick_time_msc > first_tick_time_msc:
+                break
+        else:
             raise RuntimeError(
-                f"Tick tham chiếu '{self.history_reference_symbol}' không tiến triển; "
+                f"Tick tham chiếu '{self.history_reference_symbol}' không tiến triển "
+                f"trong {_REFERENCE_TICK_MAX_WAIT_SECONDS:g} giây; "
                 "không thể xác minh độ mới để đọc history."
             )
 

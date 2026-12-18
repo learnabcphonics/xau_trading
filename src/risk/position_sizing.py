@@ -3,7 +3,7 @@ from __future__ import annotations
 from math import floor, isfinite
 from typing import Optional
 
-from connectors.base import OrderSide, SymbolInfo
+from src.core.adapters.base import OrderSide, SymbolInfo
 
 
 def snap_volume_to_step(

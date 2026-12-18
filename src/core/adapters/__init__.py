@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from connectors.base import (
+from .base import (
     AccountTradeMode,
     AccountTradingInfo,
     BaseBrokerConnector,
@@ -12,7 +12,7 @@ from connectors.base import (
     SymbolInfo,
     TradeIntent,
 )
-from connectors.mt5_connector import MT5Connector
+from .mt5_connector import MT5Connector
 
 __all__ = [
     "AccountTradeMode",

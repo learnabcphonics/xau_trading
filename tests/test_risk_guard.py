@@ -6,17 +6,17 @@ from typing import Optional
 
 import pytest
 
-from connectors.base import (
+from src.core.adapters.base import (
     ClosedPositionSummary,
     OpenPositionInfo,
     OrderSide,
     SymbolInfo,
     TradeIntent,
 )
-from connectors.mt5_connector import MT5Connector
-from risk.guard import RiskGuard
-from risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
-from risk.persistence import RiskPersistence
+from src.core.adapters.mt5_connector import MT5Connector
+from src.risk.guard import RiskGuard
+from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
+from src.risk.persistence import RiskPersistence
 
 
 def _to_msc(dt_utc: datetime) -> int:

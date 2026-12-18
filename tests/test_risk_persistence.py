@@ -9,8 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from config.settings import AppSettings
-from connectors.base import (
+from src.core.adapters.base import (
     AccountTradeMode,
     AccountTradingInfo,
     ClosedPositionSummary,
@@ -21,9 +20,11 @@ from connectors.base import (
     TradeIntent,
 )
 from main import run_once, run_sync_only
-from risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
-from risk.persistence import RiskPersistence
-from risk.guard import RiskGuard
+from src.core.config.manager import ConfigManager
+from src.core.config.settings import AppSettings
+from src.risk.guard import RiskGuard
+from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
+from src.risk.persistence import RiskPersistence
 
 
 def test_allow_live_trading_is_opt_in(monkeypatch):
@@ -34,11 +35,11 @@ def test_allow_live_trading_is_opt_in(monkeypatch):
     assert AppSettings.from_env().allow_live_trading is True
 
 
-def test_app_settings_requires_symbol_from_environment(monkeypatch):
+def test_config_manager_requires_symbol_when_no_source_provides_it(monkeypatch):
     monkeypatch.delenv("SYMBOL", raising=False)
 
     with pytest.raises(ValueError, match="SYMBOL phải được cấu hình"):
-        AppSettings.from_env()
+        ConfigManager(config_dir="missing-config", environ={}).load()
 
 
 def test_app_settings_uses_symbol_from_environment(monkeypatch):

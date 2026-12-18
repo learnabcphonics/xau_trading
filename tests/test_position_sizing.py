@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from connectors.base import SymbolInfo
-from risk.position_sizing import calc_position_size, snap_volume_to_step
+from src.core.adapters.base import SymbolInfo
+from src.risk.position_sizing import calc_position_size, snap_volume_to_step
 
 
 def _make_symbol_info(
