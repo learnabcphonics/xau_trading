@@ -1,126 +1,118 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from enum import Enum
 import json
 from pathlib import Path
 import sqlite3
-from typing import Iterator, Optional
+from typing import Optional
 from uuid import uuid4
 
 from src.core.adapters.base import ClosedPositionSummary, TradeIntent
-from .models import RiskConfig, RiskDecision
+from src.core.database import SQLiteDatabase
+from ..models import RiskConfig, RiskDecision
 from time_service import ensure_utc, utc_date_key
 
 
-class RiskPersistence:
-    """Durable storage for risk state, decisions, and execution outcomes."""
+class RiskRepository:
+    """Persist risk state, decisions, and execution outcomes."""
 
-    def __init__(self, database_path: str | Path) -> None:
-        self.path = Path(database_path)
-        if str(database_path) != ":memory:":
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-
-        self._connection = sqlite3.connect(str(database_path), timeout=30.0)
-        self._connection.row_factory = sqlite3.Row
-        self._connection.execute("PRAGMA journal_mode=WAL")
-        self._connection.execute("PRAGMA synchronous=FULL")
-        self._connection.execute("PRAGMA foreign_keys=ON")
-        self._initialize_schema()
+    def __init__(self, database: str | Path | SQLiteDatabase) -> None:
+        self._owns_database = not isinstance(database, SQLiteDatabase)
+        self.database = (
+            database if isinstance(database, SQLiteDatabase) else SQLiteDatabase(database)
+        )
+        self.path = self.database.path
+        try:
+            self._initialize_schema()
+        except BaseException:
+            if self._owns_database:
+                self.database.close()
+            raise
 
     def _initialize_schema(self) -> None:
-        version = int(self._connection.execute("PRAGMA user_version").fetchone()[0])
-        if version > 1:
-            raise RuntimeError(f"Risk database schema version {version} is newer than supported.")
+        self.database.migrate(
+            namespace="risk",
+            migrations={1: self._create_initial_schema},
+            legacy_version=self.database.schema_version,
+        )
 
-        with self._transaction() as connection:
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS risk_state (
-                    account_key TEXT NOT NULL,
-                    magic INTEGER NOT NULL,
-                    utc_date TEXT NOT NULL,
-                    day_start_equity REAL NOT NULL,
-                    peak_equity REAL NOT NULL,
-                    open_risk_pct REAL NOT NULL DEFAULT 0,
-                    consecutive_losses INTEGER NOT NULL DEFAULT 0,
-                    history_watermark_msc INTEGER,
-                    updated_at_utc TEXT NOT NULL,
-                    PRIMARY KEY (account_key, magic)
-                )
-                """
+    @staticmethod
+    def _create_initial_schema(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS risk_state (
+                account_key TEXT NOT NULL,
+                magic INTEGER NOT NULL,
+                utc_date TEXT NOT NULL,
+                day_start_equity REAL NOT NULL,
+                peak_equity REAL NOT NULL,
+                open_risk_pct REAL NOT NULL DEFAULT 0,
+                consecutive_losses INTEGER NOT NULL DEFAULT 0,
+                history_watermark_msc INTEGER,
+                updated_at_utc TEXT NOT NULL,
+                PRIMARY KEY (account_key, magic)
             )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS closed_positions (
-                    account_key TEXT NOT NULL,
-                    magic INTEGER NOT NULL,
-                    position_id INTEGER NOT NULL,
-                    symbol TEXT NOT NULL,
-                    net_pnl REAL NOT NULL,
-                    close_time_msc INTEGER NOT NULL,
-                    PRIMARY KEY (account_key, magic, position_id)
-                )
-                """
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS closed_positions (
+                account_key TEXT NOT NULL,
+                magic INTEGER NOT NULL,
+                position_id INTEGER NOT NULL,
+                symbol TEXT NOT NULL,
+                net_pnl REAL NOT NULL,
+                close_time_msc INTEGER NOT NULL,
+                PRIMARY KEY (account_key, magic, position_id)
             )
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_closed_positions_latest "
-                "ON closed_positions(account_key, magic, close_time_msc DESC, position_id DESC)"
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_closed_positions_latest "
+            "ON closed_positions(account_key, magic, close_time_msc DESC, position_id DESC)"
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS risk_decisions (
+                decision_id TEXT PRIMARY KEY,
+                created_at_utc TEXT NOT NULL,
+                account_key TEXT NOT NULL,
+                magic INTEGER NOT NULL,
+                symbol TEXT NOT NULL,
+                side TEXT NOT NULL,
+                strategy_name TEXT NOT NULL,
+                entry_price REAL NOT NULL,
+                stop_loss REAL NOT NULL,
+                take_profit REAL,
+                allowed INTEGER NOT NULL,
+                lot REAL NOT NULL,
+                reason TEXT NOT NULL,
+                config_json TEXT NOT NULL,
+                snapshot_json TEXT
             )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS risk_decisions (
-                    decision_id TEXT PRIMARY KEY,
-                    created_at_utc TEXT NOT NULL,
-                    account_key TEXT NOT NULL,
-                    magic INTEGER NOT NULL,
-                    symbol TEXT NOT NULL,
-                    side TEXT NOT NULL,
-                    strategy_name TEXT NOT NULL,
-                    entry_price REAL NOT NULL,
-                    stop_loss REAL NOT NULL,
-                    take_profit REAL,
-                    allowed INTEGER NOT NULL,
-                    lot REAL NOT NULL,
-                    reason TEXT NOT NULL,
-                    config_json TEXT NOT NULL,
-                    snapshot_json TEXT
-                )
-                """
+            """
+        )
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS execution_events (
+                event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                decision_id TEXT NOT NULL,
+                created_at_utc TEXT NOT NULL,
+                status TEXT NOT NULL,
+                ticket INTEGER,
+                retcode INTEGER,
+                fill_price REAL,
+                message TEXT,
+                FOREIGN KEY (decision_id) REFERENCES risk_decisions(decision_id)
             )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS execution_events (
-                    event_id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    decision_id TEXT NOT NULL,
-                    created_at_utc TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    ticket INTEGER,
-                    retcode INTEGER,
-                    fill_price REAL,
-                    message TEXT,
-                    FOREIGN KEY (decision_id) REFERENCES risk_decisions(decision_id)
-                )
-                """
-            )
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS idx_risk_decisions_created "
-                "ON risk_decisions(created_at_utc)"
-            )
-            connection.execute("PRAGMA user_version=1")
-
-    @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
-        self._connection.execute("BEGIN IMMEDIATE")
-        try:
-            yield self._connection
-        except BaseException:
-            self._connection.rollback()
-            raise
-        else:
-            self._connection.commit()
+            """
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_risk_decisions_created "
+            "ON risk_decisions(created_at_utc)"
+        )
 
     def import_legacy_account_state(
         self,
@@ -129,10 +121,11 @@ class RiskPersistence:
         magic: int,
     ) -> bool:
         path = Path(state_path)
-        existing = self._connection.execute(
-            "SELECT 1 FROM risk_state WHERE account_key=? AND magic=?",
-            (account_key, int(magic)),
-        ).fetchone()
+        with self.database.session() as connection:
+            existing = connection.execute(
+                "SELECT 1 FROM risk_state WHERE account_key=? AND magic=?",
+                (account_key, int(magic)),
+            ).fetchone()
         if existing is not None or not path.exists():
             return False
 
@@ -151,7 +144,7 @@ class RiskPersistence:
             max(0, int(raw.get("consecutive_losses", 0))),
             now_utc.isoformat(),
         )
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             existing = connection.execute(
                 "SELECT 1 FROM risk_state WHERE account_key=? AND magic=?",
                 (account_key, int(magic)),
@@ -180,7 +173,7 @@ class RiskPersistence:
         """Sync equity and reset the daily baseline on the first sample of a UTC date."""
         evaluated_at = ensure_utc(now_utc)
         utc_date = utc_date_key(evaluated_at)
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             row = connection.execute(
                 "SELECT * FROM risk_state WHERE account_key=? AND magic=?",
                 (account_key, int(magic)),
@@ -231,10 +224,12 @@ class RiskPersistence:
         return day_start_equity, peak_equity
 
     def get_history_watermark_msc(self, account_key: str, magic: int) -> Optional[int]:
-        row = self._connection.execute(
-            "SELECT history_watermark_msc FROM risk_state WHERE account_key=? AND magic=?",
-            (account_key, int(magic)),
-        ).fetchone()
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT history_watermark_msc FROM risk_state "
+                "WHERE account_key=? AND magic=?",
+                (account_key, int(magic)),
+            ).fetchone()
         if row is None or row["history_watermark_msc"] is None:
             return None
         return int(row["history_watermark_msc"])
@@ -247,7 +242,7 @@ class RiskPersistence:
         open_position_ids: set[int],
         history_position_ids: set[int],
     ) -> list[Optional[int]]:
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             rows = connection.execute(
                 """
                 SELECT event.event_id, event.ticket
@@ -309,13 +304,14 @@ class RiskPersistence:
     ) -> set[int]:
         from_msc = int(ensure_utc(from_utc).timestamp() * 1000)
         to_msc = int(ensure_utc(to_utc).timestamp() * 1000)
-        rows = self._connection.execute(
-            """
-            SELECT position_id FROM closed_positions
-            WHERE account_key=? AND magic=? AND close_time_msc BETWEEN ? AND ?
-            """,
-            (account_key, int(magic), from_msc, to_msc),
-        ).fetchall()
+        with self.database.session() as connection:
+            rows = connection.execute(
+                """
+                SELECT position_id FROM closed_positions
+                WHERE account_key=? AND magic=? AND close_time_msc BETWEEN ? AND ?
+                """,
+                (account_key, int(magic), from_msc, to_msc),
+            ).fetchall()
         return {int(row["position_id"]) for row in rows}
 
     def sync_closed_positions(
@@ -328,7 +324,7 @@ class RiskPersistence:
     ) -> int:
         evaluated_at = ensure_utc(now_utc)
         watermark_msc = int(evaluated_at.timestamp() * 1000)
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             for position in closed_positions:
                 connection.execute(
                     """
@@ -411,7 +407,7 @@ class RiskPersistence:
         snapshot_json = (
             self._to_json(decision.snapshot) if decision.snapshot is not None else None
         )
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             connection.execute(
                 """
                 INSERT INTO risk_decisions (
@@ -454,7 +450,7 @@ class RiskPersistence:
         fill_price: Optional[float] = None,
         message: Optional[str] = None,
     ) -> None:
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             connection.execute(
                 """
                 INSERT INTO execution_events (
@@ -480,7 +476,7 @@ class RiskPersistence:
         decision_id: str,
         message: str,
     ) -> bool:
-        with self._transaction() as connection:
+        with self.database.transaction() as connection:
             row = connection.execute(
                 """
                 SELECT 1
@@ -516,7 +512,7 @@ class RiskPersistence:
 
     @staticmethod
     def _to_json(value: object) -> str:
-        return json.dumps(value, default=RiskPersistence._json_default, sort_keys=True)
+        return json.dumps(value, default=RiskRepository._json_default, sort_keys=True)
 
     @staticmethod
     def _json_default(value: object) -> object:
@@ -529,4 +525,5 @@ class RiskPersistence:
         raise TypeError(f"Cannot serialize {type(value).__name__} to JSON.")
 
     def close(self) -> None:
-        self._connection.close()
+        if self._owns_database:
+            self.database.close()

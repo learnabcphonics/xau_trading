@@ -16,7 +16,7 @@ from src.core.adapters.base import (
 from src.core.adapters.mt5_connector import MT5Connector
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
-from src.risk.persistence import RiskPersistence
+from src.risk.repositories import RiskRepository as RiskPersistence
 
 
 def _to_msc(dt_utc: datetime) -> int:

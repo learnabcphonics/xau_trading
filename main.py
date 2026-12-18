@@ -15,7 +15,7 @@ from src.core.adapters.base import (
 from src.core.config.settings import AppSettings
 from src.core.adapters.mt5_connector import MT5Connector
 from src.risk.guard import RiskGuard
-from src.risk.persistence import RiskPersistence
+from src.risk.repositories import RiskRepository
 
 
 def setup_logger(log_dir: str = "logs") -> logging.Logger:
@@ -102,7 +102,7 @@ def run_once(
     settings: AppSettings,
     connector: MT5Connector,
     guard: RiskGuard,
-    persistence: RiskPersistence,
+    persistence: RiskRepository,
     logger: logging.Logger,
     dry_run: bool = True,
     side: OrderSide = OrderSide.BUY,
@@ -389,7 +389,7 @@ def main(
         return
 
     account_key = f"{settings.mt5_server or 'unknown'}:{settings.mt5_login or 'unknown'}"
-    persistence = RiskPersistence(settings.risk_state_db)
+    persistence = RiskRepository(settings.risk_state_db)
     try:
         persistence.import_legacy_account_state(
             state_path=settings.state_file,

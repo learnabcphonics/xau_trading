@@ -24,7 +24,7 @@ from src.core.config.manager import ConfigManager
 from src.core.config.settings import AppSettings
 from src.risk.guard import RiskGuard
 from src.risk.models import AccountRiskSnapshot, RiskConfig, RiskDecision
-from src.risk.persistence import RiskPersistence
+from src.risk.repositories import RiskRepository as RiskPersistence
 
 
 def test_allow_live_trading_is_opt_in(monkeypatch):
@@ -40,6 +40,51 @@ def test_config_manager_requires_symbol_when_no_source_provides_it(monkeypatch):
 
     with pytest.raises(ValueError, match="SYMBOL phải được cấu hình"):
         ConfigManager(config_dir="missing-config", environ={}).load()
+
+
+def test_risk_repository_migrates_legacy_schema_without_losing_data(tmp_path):
+    database_path = tmp_path / "legacy-risk.sqlite3"
+    legacy_connection = sqlite3.connect(database_path)
+    legacy_connection.executescript(
+        """
+        CREATE TABLE risk_state (
+            account_key TEXT NOT NULL,
+            magic INTEGER NOT NULL,
+            utc_date TEXT NOT NULL,
+            day_start_equity REAL NOT NULL,
+            peak_equity REAL NOT NULL,
+            open_risk_pct REAL NOT NULL DEFAULT 0,
+            consecutive_losses INTEGER NOT NULL DEFAULT 0,
+            history_watermark_msc INTEGER,
+            updated_at_utc TEXT NOT NULL,
+            PRIMARY KEY (account_key, magic)
+        );
+        INSERT INTO risk_state (
+            account_key, magic, utc_date, day_start_equity, peak_equity,
+            open_risk_pct, consecutive_losses, history_watermark_msc, updated_at_utc
+        ) VALUES (
+            'demo:123', 12345, '2026-12-17', 1000, 1100, 0, 2, 123456,
+            '2026-12-17T00:00:00+00:00'
+        );
+        PRAGMA user_version=1;
+        """
+    )
+    legacy_connection.close()
+
+    repository = RiskPersistence(database_path)
+    with repository.database.session() as connection:
+        state = connection.execute(
+            "SELECT day_start_equity, peak_equity, history_watermark_msc "
+            "FROM risk_state WHERE account_key=? AND magic=?",
+            ("demo:123", 12345),
+        ).fetchone()
+        migration = connection.execute(
+            "SELECT version FROM core_schema_migrations WHERE namespace='risk'"
+        ).fetchone()
+
+    assert tuple(state) == (1000.0, 1100.0, 123456)
+    assert migration["version"] == 1
+    repository.close()
 
 
 def test_app_settings_uses_symbol_from_environment(monkeypatch):
@@ -113,14 +158,15 @@ def test_history_sync_reconciles_existing_position_values(tmp_path):
     )
     store.sync_closed_positions("demo:123", 12345, [corrected], now)
 
-    row = store._connection.execute(
-        """
-        SELECT symbol, net_pnl, close_time_msc
-        FROM closed_positions
-        WHERE account_key=? AND magic=? AND position_id=?
-        """,
-        ("demo:123", 12345, 1),
-    ).fetchone()
+    with store.database.session() as connection:
+        row = connection.execute(
+            """
+            SELECT symbol, net_pnl, close_time_msc
+            FROM closed_positions
+            WHERE account_key=? AND magic=? AND position_id=?
+            """,
+            ("demo:123", 12345, 1),
+        ).fetchone()
     assert row["symbol"] == "XAUUSD.f"
     assert row["net_pnl"] == pytest.approx(-3.0)
     assert row["close_time_msc"] == corrected.close_time_msc
@@ -291,9 +337,10 @@ def test_legacy_accepted_event_blocks_duplicate_order_submission(tmp_path):
         retry_decision_id,
         "A later retry after reconciliation.",
     ) is True
-    statuses = restarted_store._connection.execute(
-        "SELECT status FROM execution_events ORDER BY event_id"
-    ).fetchall()
+    with restarted_store.database.session() as connection:
+        statuses = connection.execute(
+            "SELECT status FROM execution_events ORDER BY event_id"
+        ).fetchall()
     restarted_store.close()
 
     assert [row["status"] for row in statuses] == [

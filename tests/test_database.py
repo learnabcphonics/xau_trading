@@ -1,0 +1,62 @@
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from src.core.database import SQLiteDatabase
+
+
+def test_transaction_rolls_back_when_an_error_occurs(tmp_path):
+    database = SQLiteDatabase(tmp_path / "test.sqlite3")
+
+    with pytest.raises(RuntimeError, match="abort transaction"):
+        with database.transaction() as connection:
+            connection.execute("CREATE TABLE sample (value INTEGER)")
+            raise RuntimeError("abort transaction")
+
+    with database.session() as connection:
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            connection.execute("SELECT * FROM sample")
+    database.close()
+
+
+def test_migrations_are_applied_once_per_namespace(tmp_path):
+    database = SQLiteDatabase(tmp_path / "test.sqlite3")
+    applied: list[str] = []
+
+    def create_risk_table(connection: sqlite3.Connection) -> None:
+        applied.append("risk")
+        connection.execute("CREATE TABLE risk_data (value INTEGER)")
+
+    database.migrate("risk", {1: create_risk_table})
+    database.migrate("risk", {1: create_risk_table})
+
+    with database.session() as connection:
+        rows = connection.execute(
+            "SELECT namespace, version FROM core_schema_migrations"
+        ).fetchall()
+    assert applied == ["risk"]
+    assert [(row["namespace"], row["version"]) for row in rows] == [("risk", 1)]
+    database.close()
+
+
+def test_migration_runner_accepts_legacy_schema_version(tmp_path):
+    database = SQLiteDatabase(tmp_path / "legacy.sqlite3")
+    with database.transaction() as connection:
+        connection.execute("CREATE TABLE risk_state (value INTEGER)")
+        connection.execute("INSERT INTO risk_state VALUES (7)")
+        connection.execute("PRAGMA user_version=1")
+
+    def ensure_risk_table(connection: sqlite3.Connection) -> None:
+        connection.execute("CREATE TABLE IF NOT EXISTS risk_state (value INTEGER)")
+
+    database.migrate(
+        "risk",
+        {1: ensure_risk_table},
+        legacy_version=database.schema_version,
+    )
+    with database.session() as connection:
+        value = connection.execute("SELECT value FROM risk_state").fetchone()[0]
+    assert value == 7
+    database.close()

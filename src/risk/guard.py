@@ -14,8 +14,8 @@ from src.core.adapters.base import (
 )
 from src.core.adapters.mt5_connector import MT5Connector
 from .models import AccountRiskSnapshot, RiskConfig, RiskDecision
-from .persistence import RiskPersistence
 from .position_sizing import calc_position_size_strict, is_valid_stop_loss
+from .repositories import RiskRepository
 from time_service import (
     ensure_utc,
     from_unix_millis_utc,
@@ -112,7 +112,7 @@ class RiskGuard:
     def __init__(
         self,
         config: RiskConfig,
-        persistence: Optional[RiskPersistence] = None,
+        persistence: Optional[RiskRepository] = None,
         account_key: str = "default",
         magic: int = 0,
         margin_calculator: Optional[Callable[[TradeIntent, float], float]] = None,
