@@ -46,12 +46,33 @@ def _write_execution_yaml(
     )
 
 
+def _write_market_data_yaml(
+    config_dir,
+    overrides: dict[str, object] | None = None,
+) -> None:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    canonical_config = (
+        Path(__file__).resolve().parents[2] / "config" / "market_data.yaml"
+    )
+    values = yaml.safe_load(canonical_config.read_text(encoding="utf-8"))[
+        "market_data"
+    ]
+    if overrides:
+        values.update(overrides)
+    (config_dir / "market_data.yaml").write_text(
+        yaml.safe_dump({"market_data": values}, sort_keys=False),
+        encoding="utf-8",
+    )
+
+
 def test_config_manager_merges_sources_by_precedence(tmp_path):
     config_dir = tmp_path / "config"
     environments_dir = config_dir / "environments"
     environments_dir.mkdir(parents=True)
     (config_dir / "base.yaml").write_text(
-        "market_data:\n  symbol: XAUUSD\nrisk:\n  max_daily_loss_pct: 3\n",
+        "mt5:\n  server: base-demo\n"
+        "market_data:\n  symbol: XAUUSD\n"
+        "risk:\n  max_daily_loss_pct: 3\n",
         encoding="utf-8",
     )
     _write_risk_yaml(config_dir, {"max_daily_loss_pct": 2.5})
@@ -67,13 +88,14 @@ def test_config_manager_merges_sources_by_precedence(tmp_path):
     config = ConfigManager(
         config_dir=config_dir,
         environment="testing",
-        environ={"SOFT_DAILY_LOSS_PCT": "5"},
+        environ={"MT5_SERVER": "env-demo"},
         secret_provider=TestSecrets(),
-    ).load(cli_overrides={"risk": {"max_daily_loss_pct": 6}})
+    ).load(cli_overrides={"mt5": {"server": "cli-demo"}})
 
     assert config.market_data_config.symbol == "XAUUSD"
     assert config.app_settings.mt5_password == "secret-password"
-    assert config.risk_config.max_daily_loss_pct == 6
+    assert config.app_settings.mt5_server == "cli-demo"
+    assert config.risk_config.max_daily_loss_pct == 4
 
 
 def test_default_config_loads_domain_yaml_values():
@@ -104,31 +126,60 @@ def test_default_config_loads_domain_yaml_values():
     }
 
 
-def test_config_manager_converts_environment_domain_and_risk_values():
+def test_config_manager_converts_application_environment_values():
     config = ConfigManager(
         environ={
-            "SYMBOL": "EURUSD",
-            "PRICE_DIGITS": "3",
-            "ALLOW_LIVE_TRADING": "true",
-            "MAGIC_NUMBER": "12345",
-            "MAX_CONSECUTIVE_LOSSES": "6",
-            "RISK_BLOCK_WHEN_HISTORY_UNSYNCED": "true",
+            "MT5_LOGIN": "12345",
+            "MT5_SERVER": "demo-server",
         },
     ).load()
 
-    assert config.market_data_config.symbol == "EURUSD"
-    assert config.market_data_config.price_digits == 3
-    assert config.execution_config.allow_live_trading is True
-    assert config.execution_config.magic_number == 12345
-    assert config.risk_config.max_consecutive_losses == 6
-    assert config.risk_config.block_when_history_unsynced is True
+    assert config.app_settings.mt5_login == 12345
+    assert config.app_settings.mt5_server == "demo-server"
 
 
-def test_config_manager_rejects_invalid_risk_value():
-    with pytest.raises(ConfigValidationError, match=r"risk\.max_open_positions"):
-        ConfigManager(environ={"SYMBOL": "XAUUSD.f"}).load(
-            cli_overrides={"risk": {"max_open_positions": 0}}
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("SYMBOL", "EURUSD"),
+        ("PRICE_DIGITS", "3"),
+        ("ALLOW_LIVE_TRADING", "true"),
+        ("MAGIC_NUMBER", "12345"),
+        ("MAX_CONSECUTIVE_LOSSES", "6"),
+        ("RISK_BLOCK_WHEN_HISTORY_UNSYNCED", "true"),
+    ],
+)
+def test_config_manager_rejects_domain_environment_overrides(name, value):
+    with pytest.raises(ConfigValidationError, match="khai báo trong YAML"):
+        ConfigManager(environ={name: value}).load()
+
+
+def test_config_manager_rejects_domain_secret_provider_values():
+    class DomainSecretProvider:
+        def load_secrets(self):
+            return {"symbol": "EURUSD"}
+
+    with pytest.raises(ConfigValidationError, match="khai báo trong YAML"):
+        ConfigManager(
+            environ={},
+            secret_provider=DomainSecretProvider(),
+        ).load()
+
+
+def test_config_manager_rejects_domain_cli_overrides():
+    with pytest.raises(ConfigValidationError, match="khai báo trong YAML"):
+        ConfigManager(environ={}).load(
+            cli_overrides={"market_data": {"symbol": "EURUSD"}}
         )
+
+
+def test_config_manager_rejects_invalid_risk_value(tmp_path):
+    _write_market_data_yaml(tmp_path)
+    _write_risk_yaml(tmp_path, {"max_open_positions": 0})
+    _write_execution_yaml(tmp_path)
+
+    with pytest.raises(ConfigValidationError, match=r"risk\.max_open_positions"):
+        ConfigManager(config_dir=tmp_path, environ={}).load()
 
 
 def test_config_manager_rejects_missing_risk_parameter(tmp_path):
@@ -181,12 +232,21 @@ def test_config_manager_rejects_missing_execution_parameter(tmp_path):
     ],
 )
 def test_config_manager_validates_execution_and_market_data_values(
+    tmp_path,
     section: str,
     values: dict[str, object],
     message: str,
 ):
+    _write_market_data_yaml(
+        tmp_path, values if section == "market_data" else None
+    )
+    _write_risk_yaml(tmp_path)
+    _write_execution_yaml(
+        tmp_path, values if section == "execution" else None
+    )
+
     with pytest.raises(ConfigValidationError, match=message):
-        ConfigManager(environ={}).load(cli_overrides={section: values})
+        ConfigManager(config_dir=tmp_path, environ={}).load()
 
 
 def test_config_manager_rejects_unknown_yaml_keys(tmp_path):

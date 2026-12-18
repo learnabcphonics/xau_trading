@@ -119,12 +119,13 @@ contains shared test helpers.
 | `exceptions.py` | Define configuration-specific exceptions | Load or process configuration |
 | `__init__.py` | Export the public configuration API | Initialize global configuration |
 
-Configuration flow: YAML is read by `ConfigLoader`; `ConfigManager` merges it
-with environment, secret-provider, and CLI overrides, then converts and
-validates the resulting settings. `.env` loading belongs to the application
-bootstrap, not the config models. `RiskConfig`, `ExecutionConfig`, and
-`MarketDataConfig` remain owned by their respective domains; `AppSettings`
-contains only application-level settings.
+Configuration flow: YAML is read by `ConfigLoader`; `ConfigManager` merges YAML
+sources and constructs typed settings. `RiskConfig`, `ExecutionConfig`, and
+`MarketDataConfig` are sourced only from YAML; attempts to override them through
+environment variables, a secret provider, or CLI overrides are rejected.
+`SecretProvider`, environment variables, and CLI overrides can supply
+`AppSettings` values only. `.env` loading belongs to application bootstrap,
+not the config models. `AppSettings` contains application-level settings only.
 
 `src/bootstrap/application.py` is the composition root: it loads configuration
 and constructs the connector, risk repository, and risk guard. The

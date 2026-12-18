@@ -53,17 +53,7 @@ def _make_application_config(
     )
 
 
-def test_allow_live_trading_is_opt_in(monkeypatch):
-    monkeypatch.setenv("ALLOW_LIVE_TRADING", "false")
-    assert ConfigManager().load().execution_config.allow_live_trading is False
-
-    monkeypatch.setenv("ALLOW_LIVE_TRADING", "true")
-    assert ConfigManager().load().execution_config.allow_live_trading is True
-
-
-def test_config_manager_requires_symbol_when_no_source_provides_it(monkeypatch):
-    monkeypatch.delenv("SYMBOL", raising=False)
-
+def test_config_manager_requires_symbol_when_no_source_provides_it():
     with pytest.raises(ValueError, match="SYMBOL phải được cấu hình"):
         ConfigManager(config_dir="missing-config", environ={}).load()
 
@@ -127,12 +117,6 @@ def test_risk_repository_reuses_injected_database_without_owning_it():
     database.close()
 
     assert version == 1
-
-
-def test_market_data_config_uses_symbol_from_environment(monkeypatch):
-    monkeypatch.setenv("SYMBOL", "XAUUSD.f")
-
-    assert ConfigManager().load().market_data_config.symbol == "XAUUSD.f"
 
 
 def _closed_position(position_id: int, net_pnl: float, hour: int) -> ClosedPositionSummary:

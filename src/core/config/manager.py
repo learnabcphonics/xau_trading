@@ -66,6 +66,9 @@ _RISK_FIELD_NAMES = {field.name for field in fields(RiskConfig)}
 _APP_FIELD_NAMES = {field.name for field in fields(AppSettings)}
 _EXECUTION_FIELD_NAMES = {field.name for field in fields(ExecutionConfig)}
 _MARKET_DATA_FIELD_NAMES = {field.name for field in fields(MarketDataConfig)}
+_DOMAIN_FIELD_NAMES = (
+    _RISK_FIELD_NAMES | _EXECUTION_FIELD_NAMES | _MARKET_DATA_FIELD_NAMES
+)
 _SECTION_ALIASES = {
     **{f"risk.{name}": name for name in _RISK_FIELD_NAMES},
     **{f"execution.{name}": name for name in _EXECUTION_FIELD_NAMES},
@@ -122,17 +125,24 @@ class ConfigManager:
         )
 
         if self.secret_provider is not None:
-            values.update(_normalize_mapping(self.secret_provider.load_secrets()))
+            secret_values = _normalize_mapping(self.secret_provider.load_secrets())
+            _reject_domain_overrides(secret_values, "SecretProvider")
+            values.update(secret_values)
 
+        environment_values: dict[str, Any] = {}
         for key, value in self.environ.items():
             if key == "APP_ENV":
                 continue
             canonical_key = _canonical_key(key)
             if canonical_key is not None:
-                values[canonical_key] = value
+                environment_values[canonical_key] = value
+        _reject_domain_overrides(environment_values, "Biến môi trường")
+        values.update(environment_values)
 
         if cli_overrides is not None:
-            values.update(_normalize_mapping(cli_overrides))
+            cli_values = _normalize_mapping(cli_overrides)
+            _reject_domain_overrides(cli_values, "CLI overrides")
+            values.update(cli_values)
 
         app_values = {
             key: value for key, value in values.items() if key in _APP_FIELD_NAMES
@@ -180,6 +190,16 @@ class ConfigManager:
     def _merge_yaml(self, values: dict[str, Any], path: Path) -> None:
         document = self.loader.load_yaml(path)
         values.update(_normalize_mapping(document))
+
+
+def _reject_domain_overrides(values: Mapping[str, Any], source: str) -> None:
+    domain_keys = sorted(_DOMAIN_FIELD_NAMES.intersection(values))
+    if domain_keys:
+        raise ConfigValidationError(
+            f"{source} không được ghi đè cấu hình domain "
+            f"({', '.join(domain_keys)}); hãy khai báo trong YAML."
+        )
+
 
 def _canonical_key(key: str) -> Optional[str]:
     normalized = key.strip().lower()
