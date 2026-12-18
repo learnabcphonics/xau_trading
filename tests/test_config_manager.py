@@ -83,6 +83,7 @@ def test_default_config_loads_domain_yaml_values():
     assert config.market_data_config.price_digits is None
     assert config.execution_config.allow_live_trading is False
     assert config.execution_config.magic_number == 202612
+    assert config.app_settings.risk_state_db == "data/state/risk_state.sqlite3"
     assert asdict(config.risk_config) == {
         "risk_per_trade_pct": 0.5,
         "max_daily_loss_pct": 2.0,

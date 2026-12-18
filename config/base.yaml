@@ -1,2 +1,2 @@
 state_file: runtime_state.json
-risk_state_db: risk_state.sqlite3
+risk_state_db: data/state/risk_state.sqlite3

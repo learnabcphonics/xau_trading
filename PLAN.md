@@ -21,7 +21,8 @@ xau_trading/
 ├── data/
 │   ├── market/
 │   ├── backtests/
-│   └── cache/
+│   ├── cache/
+│   └── state/
 │
 ├── logs/
 ├── runs/
