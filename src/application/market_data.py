@@ -1,26 +1,28 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
+import json
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from typing import Optional
+from uuid import uuid4
 
 from src.core.time import Clock, SystemClock, ensure_utc
 from src.market_data import (
     Candle,
     CandleRepository,
     MarketDataProvider,
+    MarketDataSyncManifest,
     MarketDataQualityReport,
+    QualityStatus,
     TradingCalendarConfig,
     Timeframe,
     analyze_market_data_quality,
 )
 
 
-DEFAULT_SYNC_CHUNK_BARS = 3000
-
-
 @dataclass(frozen=True)
 class MarketDataSyncResult:
+    run_id: str
     symbol: str
     timeframe: Timeframe
     from_utc: datetime
@@ -40,45 +42,61 @@ class HistoricalMarketDataService:
         self,
         provider: MarketDataProvider,
         repository: CandleRepository,
-        clock: Optional[Clock] = None,
+        clock: Clock | None = None,
         calendar: TradingCalendarConfig | None = None,
+        source_id: str = "MT5",
     ) -> None:
         self.provider = provider
         self.repository = repository
         self.clock = clock if clock is not None else SystemClock()
         self.calendar = calendar
-
-    def fetch_and_store(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        from_utc: datetime,
-        to_utc: datetime,
-    ) -> list[Candle]:
-        start = _normalize_utc(from_utc, "from_utc")
-        end = _normalize_utc(to_utc, "to_utc")
-        candles = self.provider.get_candles(symbol, timeframe, start, end)
-        _validate_provider_candles(candles, symbol, timeframe, start, end)
-        self.repository.upsert_candles(candles)
-        return candles
+        if not source_id.strip():
+            raise ValueError("source_id must not be empty.")
+        self.source_id = source_id
 
     def sync_range(
         self,
         symbol: str,
         timeframe: Timeframe,
         from_utc: datetime,
-        to_utc: datetime | None = None,
-        chunk_duration: timedelta | None = None,
+        to_utc: datetime,
+        chunk_duration: timedelta,
     ) -> MarketDataSyncResult:
         if not symbol.strip():
             raise ValueError("Symbol must not be empty.")
         if not isinstance(timeframe, Timeframe):
             raise ValueError("Timeframe must be a Timeframe.")
         start = _normalize_utc(from_utc, "from_utc")
-        end = self._resolve_end(to_utc)
+        end = _normalize_utc(to_utc, "to_utc")
         if start > end:
             raise ValueError("from_utc must be earlier than or equal to to_utc.")
         duration = _resolve_chunk_duration(timeframe, chunk_duration)
+        started_at = _normalize_utc(self.clock.now_utc(), "clock.now_utc()")
+        run_id = uuid4().hex
+        manifest = MarketDataSyncManifest(
+            run_id=run_id,
+            source_id=self.source_id,
+            symbol=symbol,
+            timeframe=timeframe,
+            from_utc=start,
+            to_utc=end,
+            started_at_utc=started_at,
+            completed_at_utc=started_at,
+            bars_received=0,
+            bars_stored=0,
+            expected_candle_count=None,
+            missing_candle_count=None,
+            unexpected_candle_count=None,
+            quality_status="RUNNING",
+            calendar_timezone=(
+                self.calendar.timezone if self.calendar is not None else None
+            ),
+            calendar_fingerprint=_calendar_fingerprint(self.calendar),
+            missing_candle_samples=(),
+            unexpected_candle_samples=(),
+            reasons=(),
+        )
+        self.repository.record_sync_manifest(manifest)
 
         chunks_completed = 0
         bars_received = 0
@@ -86,12 +104,20 @@ class HistoricalMarketDataService:
         chunk_start = start
         while chunk_start <= end:
             chunk_end = min(chunk_start + duration, end)
-            candles = self.fetch_and_store(
+            candles = self.provider.get_candles(
                 symbol,
                 timeframe,
                 chunk_start,
                 chunk_end,
             )
+            _validate_provider_candles(
+                candles,
+                symbol,
+                timeframe,
+                chunk_start,
+                chunk_end,
+            )
+            self.repository.upsert_candles(candles)
             chunks_completed += 1
             bars_received += len(candles)
             source_bars.update(
@@ -112,15 +138,49 @@ class HistoricalMarketDataService:
             start,
             end,
         )
-        if stored != expected:
-            raise RuntimeError(
-                "Market-data persistence verification failed: "
-                f"expected {len(expected)} source candles, found {len(stored)} "
-                "stored candles or values differed."
+        quality_report = analyze_market_data_quality(
+            stored,
+            self.calendar,
+            from_utc=start,
+            to_utc=end,
+            timeframe=timeframe,
+            symbol=symbol,
+        )
+        persistence_verified = stored == expected
+        if not persistence_verified:
+            quality_report = replace(
+                quality_report,
+                status=QualityStatus.FAIL,
+                persistence_verified=False,
+                reasons=quality_report.reasons
+                + (
+                    "Stored candle values do not exactly match the fetched source.",
+                ),
+            )
+        else:
+            quality_report = replace(
+                quality_report,
+                persistence_verified=True,
             )
 
-        quality_report = analyze_market_data_quality(stored, self.calendar)
+        completed_at = _normalize_utc(self.clock.now_utc(), "clock.now_utc()")
+        self.repository.record_sync_manifest(
+            replace(
+                manifest,
+                completed_at_utc=completed_at,
+                bars_received=bars_received,
+                bars_stored=len(stored),
+                expected_candle_count=quality_report.expected_candle_count,
+                missing_candle_count=quality_report.missing_candle_count,
+                unexpected_candle_count=quality_report.unexpected_candle_count,
+                quality_status=quality_report.status.value,
+                missing_candle_samples=quality_report.missing_candle_samples,
+                unexpected_candle_samples=quality_report.unexpected_candle_samples,
+                reasons=quality_report.reasons,
+            )
+        )
         return MarketDataSyncResult(
+            run_id=run_id,
             symbol=symbol,
             timeframe=timeframe,
             from_utc=start,
@@ -144,17 +204,24 @@ class HistoricalMarketDataService:
         from_utc: datetime,
         to_utc: datetime,
     ) -> list[Candle]:
+        verified_run = self.repository.get_verified_sync_manifest(
+            self.source_id,
+            symbol,
+            timeframe,
+            from_utc,
+            to_utc,
+        )
+        if verified_run is None:
+            raise ValueError(
+                "No passing market-data validation exists for this exact "
+                "symbol, timeframe, and UTC range."
+            )
         return self.repository.get_candles(
             symbol,
             timeframe,
             from_utc,
             to_utc,
         )
-
-    def _resolve_end(self, to_utc: datetime | None) -> datetime:
-        if to_utc is not None:
-            return _normalize_utc(to_utc, "to_utc")
-        return _normalize_utc(self.clock.now_utc(), "clock.now_utc()")
 
 
 def _validate_provider_candles(
@@ -193,17 +260,53 @@ def _normalize_utc(value: datetime, name: str) -> datetime:
 
 def _resolve_chunk_duration(
     timeframe: Timeframe,
-    chunk_duration: timedelta | None,
+    chunk_duration: timedelta,
 ) -> timedelta:
-    resolved = (
-        timeframe.duration * DEFAULT_SYNC_CHUNK_BARS
-        if chunk_duration is None
-        else chunk_duration
-    )
-    if resolved <= timedelta(0):
+    if chunk_duration <= timedelta(0):
         raise ValueError("chunk_duration must be greater than zero.")
-    if resolved <= timeframe.duration:
+    if chunk_duration <= timeframe.duration:
         raise ValueError(
             "chunk_duration must be longer than one timeframe to allow safe overlap."
         )
-    return resolved
+    return chunk_duration
+
+
+def _calendar_fingerprint(calendar: TradingCalendarConfig | None) -> str | None:
+    if calendar is None:
+        return None
+    canonical = {
+        "timezone": calendar.timezone,
+        "weekly_sessions": [
+            {
+                "weekday": session.weekday,
+                "open": session.open_time.isoformat(),
+                "close": session.close_time.isoformat(),
+            }
+            for session in sorted(
+                calendar.weekly_sessions,
+                key=lambda item: (item.weekday, item.open_time),
+            )
+        ],
+        "holidays": sorted(day.isoformat() for day in calendar.holidays),
+        "date_overrides": [
+            {
+                "date": override.day.isoformat(),
+                "sessions": [
+                    {
+                        "open": session.open_time.isoformat(),
+                        "close": session.close_time.isoformat(),
+                    }
+                    for session in sorted(
+                        override.sessions,
+                        key=lambda item: item.open_time,
+                    )
+                ],
+            }
+            for override in sorted(
+                calendar.date_overrides,
+                key=lambda item: item.day,
+            )
+        ],
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()

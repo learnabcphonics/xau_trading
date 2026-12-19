@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 class MarketDataConfig:
     symbol: str
     price_digits: Optional[int] = None
+    sync_chunk_bars: int = 3000
     calendar: Optional[TradingCalendarConfig] = None
 
 
@@ -37,16 +38,43 @@ class WeeklySession:
 
 
 @dataclass(frozen=True)
+class CalendarSession:
+    open_time: time
+    close_time: time
+
+    def __post_init__(self) -> None:
+        _validate_session_times(self.open_time, self.close_time)
+
+
+@dataclass(frozen=True)
+class CalendarDateOverride:
+    day: date
+    sessions: tuple[CalendarSession, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.day, date) or isinstance(self.day, datetime):
+            raise ValueError("Calendar override day must be a date.")
+        object.__setattr__(self, "sessions", tuple(self.sessions))
+        if any(not isinstance(session, CalendarSession) for session in self.sessions):
+            raise ValueError(
+                "Calendar override sessions must contain CalendarSession values."
+            )
+        _validate_non_overlapping_sessions(self.sessions)
+
+
+@dataclass(frozen=True)
 class TradingCalendarConfig:
     timezone: str
     weekly_sessions: tuple[WeeklySession, ...]
     holidays: frozenset[date] = frozenset()
+    date_overrides: tuple[CalendarDateOverride, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.timezone, str) or not self.timezone.strip():
             raise ValueError("Calendar timezone must not be empty.")
         object.__setattr__(self, "weekly_sessions", tuple(self.weekly_sessions))
         object.__setattr__(self, "holidays", frozenset(self.holidays))
+        object.__setattr__(self, "date_overrides", tuple(self.date_overrides))
         try:
             ZoneInfo(self.timezone)
         except ZoneInfoNotFoundError as error:
@@ -68,10 +96,65 @@ class TradingCalendarConfig:
             ):
                 raise ValueError("Calendar sessions must not overlap.")
         if any(
+            not isinstance(override, CalendarDateOverride)
+            for override in self.date_overrides
+        ):
+            raise ValueError(
+                "Calendar date_overrides must contain CalendarDateOverride values."
+            )
+        override_dates = [override.day for override in self.date_overrides]
+        if len(override_dates) != len(set(override_dates)):
+            raise ValueError("Calendar date_overrides must have unique dates.")
+        if set(override_dates).intersection(self.holidays):
+            raise ValueError(
+                "Calendar dates cannot be both holidays and session overrides."
+            )
+        if any(
             not isinstance(holiday, date) or isinstance(holiday, datetime)
             for holiday in self.holidays
         ):
             raise ValueError("Calendar holidays must be dates.")
+
+
+def _validate_session_times(open_time: time, close_time: time) -> None:
+    if not isinstance(open_time, time) or not isinstance(close_time, time):
+        raise ValueError("Session open_time and close_time must be times.")
+    if open_time.tzinfo is not None or close_time.tzinfo is not None:
+        raise ValueError("Session times must be local wall-clock times.")
+    if open_time >= close_time:
+        raise ValueError("Session open_time must be earlier than close_time.")
+
+
+def _validate_non_overlapping_sessions(
+    sessions: tuple[CalendarSession, ...],
+) -> None:
+    ordered = sorted(sessions, key=lambda session: session.open_time)
+    for previous, current in zip(ordered, ordered[1:]):
+        if current.open_time < previous.close_time:
+            raise ValueError("Calendar sessions must not overlap.")
+
+
+@dataclass(frozen=True)
+class MarketDataSyncManifest:
+    run_id: str
+    source_id: str
+    symbol: str
+    timeframe: Timeframe
+    from_utc: datetime
+    to_utc: datetime
+    started_at_utc: datetime
+    completed_at_utc: datetime
+    bars_received: int
+    bars_stored: int
+    expected_candle_count: int | None
+    missing_candle_count: int | None
+    unexpected_candle_count: int | None
+    quality_status: str
+    calendar_timezone: str | None
+    calendar_fingerprint: str | None
+    missing_candle_samples: tuple[datetime, ...]
+    unexpected_candle_samples: tuple[datetime, ...]
+    reasons: tuple[str, ...]
 
 
 @dataclass(frozen=True)

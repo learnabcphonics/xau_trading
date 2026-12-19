@@ -1,2 +1,8 @@
 market_data:
   symbol: XAUUSD.f
+  # Null uses the precision reported by the connected broker.
+  price_digits: null
+  # Number of M1 bars fetched per request; the CLI remains M1-only for this MVP.
+  sync_chunk_bars: 3000
+  # Configure only with broker-confirmed IANA timezone and trading sessions.
+  calendar: null

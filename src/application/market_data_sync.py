@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from datetime import datetime, timezone
 from typing import Sequence
 
@@ -11,42 +10,34 @@ from src.application.market_data import HistoricalMarketDataService
 from src.core.adapters import MT5Connector
 from src.core.config.manager import ConfigManager
 from src.core.time import SystemClock
-from src.market_data import Timeframe
+from src.market_data import QualityStatus, Timeframe
 from src.market_data.repositories import SQLiteCandleRepository
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Fetch, store, and verify MT5 candle history for a UTC range."
-    )
-    parser.add_argument(
-        "--symbol",
-        help="MT5 symbol; defaults to market_data.symbol from YAML.",
-    )
-    parser.add_argument(
-        "--timeframe",
-        choices=[timeframe.value for timeframe in Timeframe],
-        default=Timeframe.M1.value,
-        help="Native MT5 timeframe to sync (default: M1).",
+        description=(
+            "Fetch XAUUSD M1 bars from the configured MT5 broker for an "
+            "explicit UTC range and validate session coverage."
+        )
     )
     parser.add_argument(
         "--from-utc",
         type=_parse_utc_datetime,
+        required=True,
         help=(
-            "Inclusive range start. Date-only values are UTC; if omitted, "
-            "use the oldest candle available in MT5."
+            "Inclusive range start. Date-only values are UTC; datetime values "
+            "must include an explicit UTC offset."
         ),
     )
     parser.add_argument(
         "--to-utc",
         type=_parse_utc_datetime,
-        help="Range end (defaults to current UTC time). Date-only values are UTC.",
-    )
-    parser.add_argument(
-        "--chunk-bars",
-        type=int,
-        default=3000,
-        help="Approximate time span per MT5 request (default: 3000 bars; minimum: 2).",
+        required=True,
+        help=(
+            "Inclusive range end. Date-only values are UTC midnight; "
+            "datetime values must include an explicit UTC offset."
+        ),
     )
     return parser
 
@@ -54,17 +45,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.from_utc is not None and args.to_utc is not None and args.from_utc > args.to_utc:
+    if args.from_utc > args.to_utc:
         parser.error("--from-utc must be earlier than or equal to --to-utc.")
-    if args.chunk_bars < 2:
-        parser.error("--chunk-bars must be at least 2.")
 
-    timeframe = Timeframe(args.timeframe)
-    chunk_duration = timeframe.duration * args.chunk_bars
+    timeframe = Timeframe.M1
     load_dotenv()
     config = ConfigManager().load()
     settings = config.app_settings
-    symbol = args.symbol or config.market_data_config.symbol
+    symbol = config.market_data_config.symbol
     clock = SystemClock()
     connector = MT5Connector(
         login=settings.mt5_login,
@@ -85,73 +73,75 @@ def main(argv: Sequence[str] | None = None) -> int:
             repository=repository,
             clock=clock,
             calendar=config.market_data_config.calendar,
+            source_id=settings.mt5_server or "MT5-configured-server",
         )
-        range_start = args.from_utc
-        if range_start is None:
-            range_start = connector.get_oldest_candle_time(symbol, timeframe)
-            if range_start is None:
-                raise ValueError(
-                    f"MT5 has no available {timeframe.value} candles "
-                    f"for '{symbol}'."
-                )
-        range_end = args.to_utc or clock.now_utc()
-        if range_start > range_end:
-            raise ValueError("from_utc must be earlier than or equal to to_utc.")
-
         result = service.sync_range(
             symbol=symbol,
             timeframe=timeframe,
-            from_utc=range_start,
-            to_utc=range_end,
-            chunk_duration=chunk_duration,
+            from_utc=args.from_utc,
+            to_utc=args.to_utc,
+            chunk_duration=(
+                timeframe.duration
+                * config.market_data_config.sync_chunk_bars
+            ),
         )
-        if result.bars_received == 0 and result.bars_in_store == 0:
-            print(
-                "Error: MT5 returned no candles for the requested range. "
-                "Check terminal history availability, chart history limits, "
-                "symbol, and requested dates.",
-                file=sys.stderr,
-            )
-            return 1
         print(
-            f"Range sync {result.symbol} {result.timeframe.value}: "
+            f"Market-data run {result.run_id} "
+            f"({result.symbol} {result.timeframe.value}): "
             f"{result.bars_received} bars fetched across "
             f"{result.chunks_completed} chunks; "
             f"{result.bars_in_store} bars stored in range "
             f"[{result.from_utc.isoformat()}, {result.to_utc.isoformat()}]."
         )
-        print(
-            "Storage verification passed: fetched candle values match all "
-            f"{result.bars_in_store} candles stored in the requested range."
-        )
         report = result.quality_report
         print(
-            f"Observed inter-candle gaps: {len(report.gaps)} "
-            f"({report.missing_during_session_count} missing during "
-            f"session, {report.scheduled_closure_count} scheduled closed, "
-            f"{report.unclassified_gap_count} unclassified)."
+            f"Data quality: {report.status.value}; "
+            f"expected={report.expected_candle_count}, "
+            f"stored={report.candle_count}, "
+            f"missing={report.missing_candle_count}, "
+            f"unexpected={report.unexpected_candle_count}."
         )
-        if result.first_candle_open_utc is None:
-            if result.last_candle_open_utc is not None or result.bars_in_store:
-                raise RuntimeError(
-                    "Stored candle coverage bounds are inconsistent."
-                )
-        elif result.last_candle_open_utc is None:
-            raise RuntimeError("Stored candle coverage bounds are inconsistent.")
-        else:
+        print(
+            "Persistence verification: "
+            + (
+                "PASS."
+                if report.persistence_verified
+                else "FAIL."
+                if report.persistence_verified is False
+                else "NOT RUN."
+            )
+        )
+        for reason in report.reasons:
+            print(f"Reason: {reason}")
+        if (
+            result.first_candle_open_utc is not None
+            and result.last_candle_open_utc is not None
+        ):
             print(
                 "Actual stored candle opens: "
                 f"[{result.first_candle_open_utc.isoformat()}, "
                 f"{result.last_candle_open_utc.isoformat()}]."
             )
-            if result.first_candle_open_utc > result.from_utc:
-                print(
-                    "Warning: requested range starts at "
-                    f"{result.from_utc.isoformat()}, but the earliest stored "
-                    f"candle is {result.first_candle_open_utc.isoformat()}; "
-                    "the actual broker history boundary is not confirmed "
-                    "by this range sync."
+        if report.missing_candle_samples:
+            print(
+                "Missing candle opens (first 20): "
+                + ", ".join(
+                    timestamp.isoformat()
+                    for timestamp in report.missing_candle_samples
                 )
+            )
+        if report.unexpected_candle_samples:
+            print(
+                "Unexpected candle opens (first 20): "
+                + ", ".join(
+                    timestamp.isoformat()
+                    for timestamp in report.unexpected_candle_samples
+                )
+            )
+        if report.status == QualityStatus.FAIL:
+            return 1
+        if report.status == QualityStatus.INCONCLUSIVE:
+            return 2
     finally:
         try:
             if repository is not None:

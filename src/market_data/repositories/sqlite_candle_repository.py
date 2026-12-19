@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+import json
 from pathlib import Path
 import sqlite3
 
 from src.core.database import SQLiteDatabase
 from src.core.errors import PersistenceError
 from src.core.time import ensure_utc
-from src.market_data.models import Candle, Timeframe
+from src.market_data.models import Candle, MarketDataSyncManifest, Timeframe
 
 from ..ports import CandleRepository
 
@@ -42,9 +43,17 @@ class SQLiteCandleRepository(CandleRepository):
                 1: self._create_initial_schema,
                 2: self._create_backfill_state,
                 3: self._drop_backfill_state,
+                4: self._create_sync_runs,
             },
             legacy_version=self.database.schema_version,
         )
+
+    @staticmethod
+    def _validate_series(symbol: str, timeframe: Timeframe) -> None:
+        if not symbol.strip():
+            raise ValueError("Symbol must not be empty.")
+        if not isinstance(timeframe, Timeframe):
+            raise ValueError("Timeframe must be a Timeframe.")
 
     @staticmethod
     def _create_initial_schema(connection: sqlite3.Connection) -> None:
@@ -84,6 +93,227 @@ class SQLiteCandleRepository(CandleRepository):
     @staticmethod
     def _drop_backfill_state(connection: sqlite3.Connection) -> None:
         connection.execute("DROP TABLE IF EXISTS market_data_backfills")
+
+    @staticmethod
+    def _create_sync_runs(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS market_data_sync_runs (
+                run_id TEXT PRIMARY KEY,
+                source_id TEXT NOT NULL,
+                symbol TEXT NOT NULL,
+                timeframe TEXT NOT NULL,
+                from_utc TEXT NOT NULL,
+                to_utc TEXT NOT NULL,
+                started_at_utc TEXT NOT NULL,
+                completed_at_utc TEXT NOT NULL,
+                bars_received INTEGER NOT NULL CHECK (bars_received >= 0),
+                bars_stored INTEGER NOT NULL CHECK (bars_stored >= 0),
+                expected_candle_count INTEGER,
+                missing_candle_count INTEGER,
+                unexpected_candle_count INTEGER,
+                quality_status TEXT NOT NULL,
+                calendar_timezone TEXT,
+                calendar_fingerprint TEXT,
+                missing_candle_samples TEXT NOT NULL,
+                unexpected_candle_samples TEXT NOT NULL,
+                reasons TEXT NOT NULL
+            )
+            """
+        )
+
+    def record_sync_manifest(self, manifest: MarketDataSyncManifest) -> None:
+        if not isinstance(manifest, MarketDataSyncManifest):
+            raise ValueError("Only MarketDataSyncManifest values can be persisted.")
+        if not manifest.run_id.strip() or not manifest.source_id.strip():
+            raise ValueError("Sync run ID and source ID must not be empty.")
+        self._validate_series(manifest.symbol, manifest.timeframe)
+        from_utc = _normalize_utc(manifest.from_utc, "from_utc")
+        to_utc = _normalize_utc(manifest.to_utc, "to_utc")
+        started_at = _normalize_utc(manifest.started_at_utc, "started_at_utc")
+        completed_at = _normalize_utc(
+            manifest.completed_at_utc,
+            "completed_at_utc",
+        )
+        if from_utc > to_utc:
+            raise ValueError("from_utc must be earlier than or equal to to_utc.")
+        if started_at > completed_at:
+            raise ValueError("started_at_utc must not be later than completed_at_utc.")
+        if not manifest.quality_status.strip():
+            raise ValueError("quality_status must not be empty.")
+        counts = (
+            manifest.bars_received,
+            manifest.bars_stored,
+            manifest.expected_candle_count,
+            manifest.missing_candle_count,
+            manifest.unexpected_candle_count,
+        )
+        if any(value is not None and value < 0 for value in counts):
+            raise ValueError("Sync manifest candle counts must be non-negative.")
+        missing_samples = tuple(
+            _normalize_utc(value, "missing candle sample")
+            for value in manifest.missing_candle_samples
+        )
+        unexpected_samples = tuple(
+            _normalize_utc(value, "unexpected candle sample")
+            for value in manifest.unexpected_candle_samples
+        )
+        if any(not isinstance(reason, str) for reason in manifest.reasons):
+            raise ValueError("Sync manifest reasons must be strings.")
+        with self.database.transaction() as connection:
+            if manifest.quality_status == "RUNNING":
+                connection.execute(
+                    """
+                    UPDATE market_data_sync_runs
+                    SET quality_status='STALE', reasons=?
+                    WHERE symbol=? AND timeframe=? AND quality_status='PASS'
+                        AND from_utc<=? AND to_utc>=?
+                    """,
+                    (
+                        json.dumps(
+                            [
+                                "A newer overlapping sync may change stored candles."
+                            ]
+                        ),
+                        manifest.symbol,
+                        manifest.timeframe.value,
+                        to_utc.isoformat(),
+                        from_utc.isoformat(),
+                    ),
+                )
+            connection.execute(
+                """
+                INSERT INTO market_data_sync_runs (
+                    run_id, source_id, symbol, timeframe, from_utc, to_utc,
+                    started_at_utc, completed_at_utc, bars_received, bars_stored,
+                    expected_candle_count, missing_candle_count,
+                    unexpected_candle_count, quality_status, calendar_timezone,
+                    calendar_fingerprint, missing_candle_samples,
+                    unexpected_candle_samples, reasons
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id) DO UPDATE SET
+                    source_id=excluded.source_id,
+                    symbol=excluded.symbol,
+                    timeframe=excluded.timeframe,
+                    from_utc=excluded.from_utc,
+                    to_utc=excluded.to_utc,
+                    started_at_utc=excluded.started_at_utc,
+                    completed_at_utc=excluded.completed_at_utc,
+                    bars_received=excluded.bars_received,
+                    bars_stored=excluded.bars_stored,
+                    expected_candle_count=excluded.expected_candle_count,
+                    missing_candle_count=excluded.missing_candle_count,
+                    unexpected_candle_count=excluded.unexpected_candle_count,
+                    quality_status=excluded.quality_status,
+                    calendar_timezone=excluded.calendar_timezone,
+                    calendar_fingerprint=excluded.calendar_fingerprint,
+                    missing_candle_samples=excluded.missing_candle_samples,
+                    unexpected_candle_samples=excluded.unexpected_candle_samples,
+                    reasons=excluded.reasons
+                """,
+                (
+                    manifest.run_id,
+                    manifest.source_id,
+                    manifest.symbol,
+                    manifest.timeframe.value,
+                    from_utc.isoformat(),
+                    to_utc.isoformat(),
+                    started_at.isoformat(),
+                    completed_at.isoformat(),
+                    manifest.bars_received,
+                    manifest.bars_stored,
+                    manifest.expected_candle_count,
+                    manifest.missing_candle_count,
+                    manifest.unexpected_candle_count,
+                    manifest.quality_status,
+                    manifest.calendar_timezone,
+                    manifest.calendar_fingerprint,
+                    json.dumps(
+                        [value.isoformat() for value in missing_samples]
+                    ),
+                    json.dumps(
+                        [value.isoformat() for value in unexpected_samples]
+                    ),
+                    json.dumps(list(manifest.reasons)),
+                ),
+            )
+
+    def get_sync_manifest(self, run_id: str) -> MarketDataSyncManifest | None:
+        if not run_id.strip():
+            raise ValueError("run_id must not be empty.")
+        with self.database.session() as connection:
+            row = connection.execute(
+                "SELECT * FROM market_data_sync_runs WHERE run_id=?",
+                (run_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        try:
+            return MarketDataSyncManifest(
+                run_id=str(row["run_id"]),
+                source_id=str(row["source_id"]),
+                symbol=str(row["symbol"]),
+                timeframe=Timeframe(str(row["timeframe"])),
+                from_utc=datetime.fromisoformat(str(row["from_utc"])),
+                to_utc=datetime.fromisoformat(str(row["to_utc"])),
+                started_at_utc=datetime.fromisoformat(str(row["started_at_utc"])),
+                completed_at_utc=datetime.fromisoformat(
+                    str(row["completed_at_utc"])
+                ),
+                bars_received=int(row["bars_received"]),
+                bars_stored=int(row["bars_stored"]),
+                expected_candle_count=(
+                    None
+                    if row["expected_candle_count"] is None
+                    else int(row["expected_candle_count"])
+                ),
+                missing_candle_count=(
+                    None
+                    if row["missing_candle_count"] is None
+                    else int(row["missing_candle_count"])
+                ),
+                unexpected_candle_count=(
+                    None
+                    if row["unexpected_candle_count"] is None
+                    else int(row["unexpected_candle_count"])
+                ),
+                quality_status=str(row["quality_status"]),
+                calendar_timezone=(
+                    None
+                    if row["calendar_timezone"] is None
+                    else str(row["calendar_timezone"])
+                ),
+                calendar_fingerprint=(
+                    None
+                    if row["calendar_fingerprint"] is None
+                    else str(row["calendar_fingerprint"])
+                ),
+                missing_candle_samples=tuple(
+                    _normalize_utc(
+                        datetime.fromisoformat(value),
+                        "missing candle sample",
+                    )
+                    for value in _read_json_string_list(
+                        row["missing_candle_samples"],
+                        "missing_candle_samples",
+                    )
+                ),
+                unexpected_candle_samples=tuple(
+                    _normalize_utc(
+                        datetime.fromisoformat(value),
+                        "unexpected candle sample",
+                    )
+                    for value in _read_json_string_list(
+                        row["unexpected_candle_samples"],
+                        "unexpected_candle_samples",
+                    )
+                ),
+                reasons=tuple(
+                    _read_json_string_list(row["reasons"], "reasons")
+                ),
+            )
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            raise PersistenceError("Stored market-data sync manifest is invalid.") from error
 
     def upsert_candles(self, candles: Sequence[Candle]) -> int:
         bars = tuple(candles)
@@ -201,6 +431,45 @@ class SQLiteCandleRepository(CandleRepository):
         except (TypeError, ValueError, OverflowError) as error:
             raise PersistenceError("Stored market-data timestamp is invalid.") from error
 
+    def get_verified_sync_manifest(
+        self,
+        source_id: str,
+        symbol: str,
+        timeframe: Timeframe,
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> MarketDataSyncManifest | None:
+        if not source_id.strip():
+            raise ValueError("source_id must not be empty.")
+        self._validate_series(symbol, timeframe)
+        start = _normalize_utc(from_utc, "from_utc")
+        end = _normalize_utc(to_utc, "to_utc")
+        if start > end:
+            raise ValueError("from_utc must be earlier than or equal to to_utc.")
+        with self.database.session() as connection:
+            row = connection.execute(
+                """
+                SELECT run_id, source_id, quality_status
+                FROM market_data_sync_runs
+                WHERE symbol=? AND timeframe=? AND from_utc=? AND to_utc=?
+                ORDER BY started_at_utc DESC, rowid DESC
+                LIMIT 1
+                """,
+                (
+                    symbol,
+                    timeframe.value,
+                    start.isoformat(),
+                    end.isoformat(),
+                ),
+            ).fetchone()
+        if (
+            row is None
+            or row["quality_status"] != "PASS"
+            or row["source_id"] != source_id
+        ):
+            return None
+        return self.get_sync_manifest(str(row["run_id"]))
+
     def count_candles(
         self,
         symbol: str,
@@ -288,6 +557,18 @@ def _normalize_utc(value: datetime, name: str) -> datetime:
     if value.tzinfo is None or value.utcoffset() is None:
         raise ValueError(f"{name} must be timezone-aware.")
     return ensure_utc(value)
+
+
+def _read_json_string_list(value: object, name: str) -> list[str]:
+    try:
+        decoded = json.loads(str(value))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Stored {name} is not valid JSON.") from error
+    if not isinstance(decoded, list) or any(
+        not isinstance(item, str) for item in decoded
+    ):
+        raise ValueError(f"Stored {name} must be a JSON string list.")
+    return decoded
 
 
 def _candle_from_row(row: sqlite3.Row) -> Candle:

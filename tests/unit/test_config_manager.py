@@ -104,6 +104,7 @@ def test_default_config_loads_domain_yaml_values():
 
     assert config.market_data_config.symbol == "XAUUSD.f"
     assert config.market_data_config.price_digits is None
+    assert config.market_data_config.sync_chunk_bars == 3000
     assert config.market_data_config.calendar is None
     assert config.execution_config.allow_live_trading is False
     assert config.execution_config.magic_number == 202612
@@ -138,6 +139,14 @@ def test_config_manager_parses_market_data_calendar_from_yaml(tmp_path):
                     {"weekday": "monday", "open": "09:00", "close": "17:00"}
                 ],
                 "holidays": ["2026-12-25"],
+                "date_overrides": [
+                    {
+                        "date": "2026-12-24",
+                        "sessions": [
+                            {"open": "09:00", "close": "13:00"}
+                        ],
+                    }
+                ],
             }
         },
     )
@@ -154,6 +163,8 @@ def test_config_manager_parses_market_data_calendar_from_yaml(tmp_path):
     assert calendar.timezone == "UTC"
     assert calendar.weekly_sessions[0].weekday == 0
     assert calendar.holidays == {date(2026, 12, 25)}
+    assert calendar.date_overrides[0].day == date(2026, 12, 24)
+    assert calendar.date_overrides[0].sessions[0].close_time.isoformat() == "13:00:00"
 
 
 def test_config_manager_rejects_unknown_market_data_calendar_fields(tmp_path):
@@ -279,6 +290,11 @@ def test_config_manager_rejects_missing_execution_parameter(tmp_path):
     [
         ("execution", {"magic_number": -1}, "execution.magic_number"),
         ("market_data", {"price_digits": -1}, "market_data.price_digits"),
+        (
+            "market_data",
+            {"sync_chunk_bars": 0},
+            "market_data.sync_chunk_bars",
+        ),
     ],
 )
 def test_config_manager_validates_execution_and_market_data_values(

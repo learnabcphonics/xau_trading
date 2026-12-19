@@ -59,6 +59,14 @@ def validate_market_data_config(config: MarketDataConfig) -> None:
         raise ConfigValidationError("market_data.symbol phải được cấu hình.")
     if config.price_digits is not None and config.price_digits < 0:
         raise ConfigValidationError("market_data.price_digits không được âm.")
+    if (
+        isinstance(config.sync_chunk_bars, bool)
+        or not isinstance(config.sync_chunk_bars, int)
+        or config.sync_chunk_bars < 1
+    ):
+        raise ConfigValidationError(
+            "market_data.sync_chunk_bars phải là số nguyên lớn hơn 0."
+        )
     if config.calendar is not None and not isinstance(
         config.calendar, TradingCalendarConfig
     ):

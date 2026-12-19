@@ -11,9 +11,6 @@ from src.market_data import Candle, MarketDataProvider, SymbolInfo, Timeframe
 from .mt5_session import MT5Session
 
 
-_HISTORY_SCAN_PAGE_SIZE = 5000
-
-
 class MT5MarketDataAdapter(MarketDataProvider):
     def __init__(
         self,
@@ -133,98 +130,6 @@ class MT5MarketDataAdapter(MarketDataProvider):
 
         candles.sort(key=lambda item: item.open_time_utc)
         return candles
-
-    def get_oldest_candle_time(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-    ) -> datetime | None:
-        if not symbol.strip():
-            raise ValueError("Symbol must not be empty.")
-        if not isinstance(timeframe, Timeframe):
-            raise ValueError("Timeframe must be a Timeframe.")
-        if not self._session.is_connected():
-            raise AdapterError("MT5 chưa kết nối.")
-        if not self._mt5.symbol_select(symbol, True):
-            raise AdapterError(
-                f"Không kích hoạt được symbol '{symbol}': {self._mt5.last_error()}"
-            )
-
-        terminal_info = self._mt5.terminal_info()  # type: ignore[attr-defined]
-        if terminal_info is None:
-            raise AdapterError(
-                f"Không lấy được terminal_info của MT5: "
-                f"{self._mt5.last_error()}"  # type: ignore[attr-defined]
-            )
-        max_bars = _non_negative_integer(
-            getattr(terminal_info, "maxbars", _HISTORY_SCAN_PAGE_SIZE),
-            "terminal maxbars",
-        )
-        if max_bars == 0:
-            raise AdapterError("MT5 terminal maxbars phải lớn hơn 0.")
-
-        timeframe_constant = self._timeframe_constant(timeframe)
-        now_utc = ensure_utc(self._clock.now_utc())
-        position = 0
-        oldest_open_time: datetime | None = None
-        previous_page_oldest: datetime | None = None
-        while position < max_bars:
-            request_count = min(_HISTORY_SCAN_PAGE_SIZE, max_bars - position)
-            rates = self._mt5.copy_rates_from_pos(  # type: ignore[attr-defined]
-                symbol,
-                timeframe_constant,
-                position,
-                request_count,
-            )
-            if rates is None:
-                raise AdapterError(
-                    f"Không thể dò lịch sử nến {timeframe.value} cho '{symbol}': "
-                    f"{self._mt5.last_error()}"  # type: ignore[attr-defined]
-                )
-            if len(rates) == 0:
-                break
-
-            page_times: list[datetime] = []
-            try:
-                for rate in rates:
-                    page_times.append(
-                        datetime.fromtimestamp(
-                            float(rate["time"]),
-                            tz=timezone.utc,
-                        )
-                    )
-            except (KeyError, TypeError, ValueError, OverflowError, OSError) as error:
-                raise AdapterError(
-                    f"MT5 trả về thời gian nến không hợp lệ khi dò lịch sử "
-                    f"{timeframe.value} cho '{symbol}': {error}"
-                ) from error
-
-            page_oldest = min(page_times)
-            page_newest = max(page_times)
-            if previous_page_oldest is not None and page_newest >= previous_page_oldest:
-                raise AdapterError(
-                    f"MT5 trả về các trang lịch sử không theo thứ tự cho "
-                    f"'{symbol}' ({timeframe.value})."
-                )
-            completed_times = [
-                open_time
-                for open_time in page_times
-                if open_time + timeframe.duration <= now_utc
-            ]
-            if completed_times:
-                page_oldest_completed = min(completed_times)
-                oldest_open_time = (
-                    page_oldest_completed
-                    if oldest_open_time is None
-                    else min(oldest_open_time, page_oldest_completed)
-                )
-            previous_page_oldest = page_oldest
-            returned_count = len(rates)
-            position += returned_count
-            if returned_count < request_count:
-                break
-
-        return oldest_open_time
 
     def _timeframe_constant(self, timeframe: Timeframe) -> int:
         return {

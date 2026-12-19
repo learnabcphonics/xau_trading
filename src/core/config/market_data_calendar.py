@@ -4,7 +4,12 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time
 from typing import Any
 
-from src.market_data import TradingCalendarConfig, WeeklySession
+from src.market_data import (
+    CalendarDateOverride,
+    CalendarSession,
+    TradingCalendarConfig,
+    WeeklySession,
+)
 
 from .exceptions import ConfigValidationError
 
@@ -18,8 +23,15 @@ _WEEKDAYS = {
     "saturday": 5,
     "sunday": 6,
 }
-_CALENDAR_KEYS = {"timezone", "weekly_sessions", "holidays"}
+_CALENDAR_KEYS = {
+    "timezone",
+    "weekly_sessions",
+    "holidays",
+    "date_overrides",
+}
 _SESSION_KEYS = {"weekday", "open", "close"}
+_OVERRIDE_KEYS = {"date", "sessions"}
+_OVERRIDE_SESSION_KEYS = {"open", "close"}
 
 
 def parse_market_data_calendar(value: Any) -> TradingCalendarConfig | None:
@@ -60,11 +72,26 @@ def parse_market_data_calendar(value: Any) -> TradingCalendarConfig | None:
             f"market_data.calendar.holidays không hợp lệ: {error}"
         ) from error
 
+    raw_overrides = value.get("date_overrides", [])
+    if not isinstance(raw_overrides, Sequence) or isinstance(raw_overrides, str):
+        raise ConfigValidationError(
+            "market_data.calendar.date_overrides phải là một danh sách."
+        )
+    try:
+        date_overrides = tuple(
+            _parse_date_override(item) for item in raw_overrides
+        )
+    except ValueError as error:
+        raise ConfigValidationError(
+            f"market_data.calendar.date_overrides không hợp lệ: {error}"
+        ) from error
+
     try:
         return TradingCalendarConfig(
             timezone=timezone_name.strip(),
             weekly_sessions=sessions,
             holidays=holidays,
+            date_overrides=date_overrides,
         )
     except ValueError as error:
         raise ConfigValidationError(f"market_data.calendar không hợp lệ: {error}") from error
@@ -95,6 +122,45 @@ def _parse_session(value: Any) -> WeeklySession:
         raise ConfigValidationError(
             f"market_data.calendar session không hợp lệ: {error}"
         ) from error
+
+
+def _parse_date_override(value: Any) -> CalendarDateOverride:
+    if not isinstance(value, Mapping):
+        raise ValueError("Mỗi date override phải là object.")
+    unknown_keys = set(value) - _OVERRIDE_KEYS
+    if unknown_keys:
+        raise ValueError(
+            "Date override không nhận diện được: "
+            + ", ".join(sorted(str(key) for key in unknown_keys))
+            + "."
+        )
+    if "date" not in value or "sessions" not in value:
+        raise ValueError("Date override cần có date và sessions.")
+    day = _parse_date(value["date"])
+    raw_sessions = value["sessions"]
+    if not isinstance(raw_sessions, Sequence) or isinstance(raw_sessions, str):
+        raise ValueError("Date override sessions phải là một danh sách.")
+    sessions = tuple(_parse_override_session(item) for item in raw_sessions)
+    return CalendarDateOverride(day=day, sessions=sessions)
+
+
+def _parse_override_session(value: Any) -> CalendarSession:
+    if not isinstance(value, Mapping):
+        raise ValueError("Mỗi override session phải là object.")
+    unknown_keys = set(value) - _OVERRIDE_SESSION_KEYS
+    if unknown_keys:
+        raise ValueError(
+            "Override session không nhận diện được: "
+            + ", ".join(sorted(str(key) for key in unknown_keys))
+            + "."
+        )
+    try:
+        return CalendarSession(
+            open_time=_parse_time(value["open"]),
+            close_time=_parse_time(value["close"]),
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError(f"Override session không hợp lệ: {error}") from error
 
 
 def _parse_weekday(value: Any) -> int:

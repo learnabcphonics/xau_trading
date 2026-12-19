@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from abc import ABC, abstractmethod
 from datetime import datetime
 
-from .models import Candle, SymbolInfo, Timeframe
+from .models import Candle, MarketDataSyncManifest, SymbolInfo, Timeframe
 
 
 class MarketDataProvider(ABC):
@@ -22,16 +22,22 @@ class MarketDataProvider(ABC):
     ) -> list[Candle]:
         """Return complete bars with open >= from and close <= to; do not fill gaps."""
 
+class CandleRepository(ABC):
     @abstractmethod
-    def get_oldest_candle_time(
+    def record_sync_manifest(self, manifest: MarketDataSyncManifest) -> None:
+        """Persist the outcome and provenance of a completed range sync."""
+
+    @abstractmethod
+    def get_verified_sync_manifest(
         self,
+        source_id: str,
         symbol: str,
         timeframe: Timeframe,
-    ) -> datetime | None:
-        """Return the oldest candle time currently available from the source."""
+        from_utc: datetime,
+        to_utc: datetime,
+    ) -> MarketDataSyncManifest | None:
+        """Return a successful manifest for this exact series and UTC range."""
 
-
-class CandleRepository(ABC):
     @abstractmethod
     def upsert_candles(self, candles: Sequence[Candle]) -> int:
         """Persist source candles without changing their timeframe or filling gaps."""

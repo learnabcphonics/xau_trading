@@ -94,13 +94,6 @@ class MT5Connector(BaseBrokerConnector):
             to_utc=to_utc,
         )
 
-    def get_oldest_candle_time(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-    ) -> Optional[datetime]:
-        return self._market_data.get_oldest_candle_time(symbol, timeframe)
-
     def send_market_order(
         self,
         intent: TradeIntent,

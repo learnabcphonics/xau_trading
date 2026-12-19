@@ -21,7 +21,6 @@ from src.execution import (
 from src.market_data import MarketDataProvider
 from src.market_data import Candle, Timeframe
 import src.core.adapters.mt5_execution as mt5_execution_module
-import src.core.adapters.mt5_market_data as mt5_market_data_module
 import src.core.adapters.mt5_session as mt5_session_module
 
 @dataclass
@@ -136,7 +135,6 @@ class _FakeMT5Module:
         self.margin_calculations: list[tuple[int, str, float, float]] = []
         self.history_query_ranges: list[tuple[datetime, datetime]] = []
         self.history_position_queries: list[int] = []
-        self.rate_position_requests: list[tuple[str, int, int, int]] = []
         self.tick_time_msc = 0
         self.tick_time_increment_msc = 0
         self.symbol_digits = 2
@@ -182,26 +180,6 @@ class _FakeMT5Module:
     ) -> list[dict[str, Any]] | None:
         self.rates_requests.append((symbol, timeframe, date_from, date_to))
         return self.rates
-
-    def copy_rates_from_pos(
-        self,
-        symbol: str,
-        timeframe: int,
-        start_pos: int,
-        count: int,
-    ) -> list[dict[str, Any]] | None:
-        self.rate_position_requests.append(
-            (symbol, timeframe, start_pos, count)
-        )
-        if self.rates is None:
-            return None
-        newest_first = sorted(
-            self.rates,
-            key=lambda rate: rate["time"],
-            reverse=True,
-        )
-        page = newest_first[start_pos : start_pos + count]
-        return list(reversed(page))
 
     def positions_get(
         self,
@@ -406,57 +384,6 @@ def test_get_candles_returns_empty_when_mt5_has_no_history(
     )
 
     assert candles == []
-    conn.shutdown()
-
-
-def test_get_oldest_candle_time_scans_mt5_history_in_bounded_pages(
-    fake_mt5: _FakeMT5Module,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(mt5_market_data_module, "_HISTORY_SCAN_PAGE_SIZE", 2)
-    open_times = [
-        datetime(2026, 12, 18, minute, tzinfo=timezone.utc)
-        for minute in range(5)
-    ]
-    fake_mt5.rates = [_rate(open_time) for open_time in open_times]
-    fake_mt5.maxbars = 10
-    conn = MT5Connector(
-        clock=SimulationClock(open_times[-1] + timedelta(minutes=1))
-    )
-    assert conn.connect() is True
-
-    oldest = conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1)
-
-    assert oldest == open_times[0]
-    assert fake_mt5.rate_position_requests == [
-        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 0, 2),
-        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 2, 2),
-        ("XAUUSD.f", fake_mt5.TIMEFRAME_M1, 4, 2),
-    ]
-    conn.shutdown()
-
-
-def test_get_oldest_candle_time_returns_none_if_only_the_current_bar_exists(
-    fake_mt5: _FakeMT5Module,
-) -> None:
-    current_open = datetime(2026, 12, 18, 12, tzinfo=timezone.utc)
-    fake_mt5.rates = [_rate(current_open)]
-    conn = MT5Connector(clock=SimulationClock(current_open + timedelta(seconds=30)))
-    assert conn.connect() is True
-
-    assert conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1) is None
-    conn.shutdown()
-
-
-def test_get_oldest_candle_time_raises_when_mt5_query_fails(
-    fake_mt5: _FakeMT5Module,
-) -> None:
-    fake_mt5.rates = None
-    conn = MT5Connector()
-    assert conn.connect() is True
-
-    with pytest.raises(AdapterError, match="Không thể dò lịch sử nến"):
-        conn.get_oldest_candle_time("XAUUSD.f", Timeframe.M1)
     conn.shutdown()
 
 

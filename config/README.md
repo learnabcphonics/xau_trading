@@ -49,3 +49,17 @@ risk_config = config.risk_config
 execution_config = config.execution_config
 market_data_config = config.market_data_config
 ```
+
+`market_data.yaml` owns the Market Data settings: symbol, optional price
+precision, sync request chunk size, and broker calendar. `price_digits: null`
+uses the precision reported by MT5. The MVP CLI uses M1; its UTC range is
+provided for each sync rather than stored as static configuration.
+
+Market-data backtest completeness requires `market_data.calendar`. Use the
+broker-confirmed IANA timezone, weekly local-time sessions, full-day holidays,
+and optional per-date session overrides. An override with `sessions: []`
+marks a full-day closure; multiple sessions can represent a daily break or an
+early close. Each session must open and close on the same local date. Do not
+guess the broker timezone or session hours: without a confirmed calendar, MT5
+range sync stores its data but reports `INCONCLUSIVE` and the service will not
+return that range for backtesting.

@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
@@ -6,9 +6,12 @@ from src.application.market_data import HistoricalMarketDataService
 from src.core.time import SimulationClock
 from src.market_data import (
     Candle,
+    QualityStatus,
     MarketDataProvider,
     SymbolInfo,
     Timeframe,
+    TradingCalendarConfig,
+    WeeklySession,
 )
 from src.market_data.repositories import SQLiteCandleRepository
 
@@ -61,18 +64,6 @@ class _FakeMarketDataProvider(MarketDataProvider):
             and from_utc <= candle.open_time_utc <= to_utc
             and candle.close_time_utc <= to_utc
         ]
-
-    def get_oldest_candle_time(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-    ) -> datetime | None:
-        available = [
-            candle.open_time_utc
-            for candle in self.candles
-            if candle.symbol == symbol and candle.timeframe == timeframe
-        ]
-        return min(available) if available else None
 
 
 def test_repository_persists_native_timeframes_and_preserves_gaps(tmp_path):
@@ -189,27 +180,41 @@ def test_repository_reports_actual_open_time_bounds_for_a_range(tmp_path):
     repository.close()
 
 
-def test_service_fetches_and_stores_the_requested_mt5_timeframe(tmp_path):
+def test_service_syncs_and_loads_only_the_verified_native_timeframe(tmp_path):
     open_time = datetime(2026, 12, 18, tzinfo=timezone.utc)
     provider = _FakeMarketDataProvider([_candle(open_time, Timeframe.M5)])
     repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
-    service = HistoricalMarketDataService(provider, repository)
+    calendar = TradingCalendarConfig(
+        timezone="UTC",
+        weekly_sessions=(
+            WeeklySession(
+                weekday=4,
+                open_time=time(0),
+                close_time=time(0, 5),
+            ),
+        ),
+    )
+    service = HistoricalMarketDataService(
+        provider,
+        repository,
+        calendar=calendar,
+    )
 
-    fetched = service.fetch_and_store(
+    result = service.sync_range(
         "XAUUSD.f",
         Timeframe.M5,
         open_time,
         open_time + timedelta(minutes=5),
+        chunk_duration=timedelta(minutes=10),
     )
-    loaded = service.load_stored(
-        "XAUUSD.f",
-        Timeframe.M5,
-        open_time,
-        open_time + timedelta(minutes=5),
-    )
-
     assert provider.requested_timeframe == Timeframe.M5
-    assert fetched == loaded == [_candle(open_time, Timeframe.M5)]
+    assert result.quality_report.status == QualityStatus.PASS
+    assert service.load_stored(
+        "XAUUSD.f",
+        Timeframe.M5,
+        open_time,
+        open_time + timedelta(minutes=5),
+    ) == [_candle(open_time, Timeframe.M5)]
     repository.close()
 
 
@@ -269,6 +274,7 @@ def test_sync_runs_initial_backfill_when_series_is_empty(tmp_path):
         "XAUUSD.f",
         Timeframe.M1,
         from_utc=start,
+        to_utc=start + timedelta(days=1),
         chunk_duration=timedelta(hours=12),
     )
 
@@ -290,15 +296,185 @@ def test_range_sync_verifies_persisted_values_and_reports_gaps(tmp_path):
         Timeframe.M1,
         start,
         start + timedelta(minutes=5),
+        chunk_duration=timedelta(minutes=5),
     )
 
     assert result.bars_received == result.bars_in_store == 2
     assert result.quality_report is not None
     assert result.quality_report.unclassified_gap_count == 1
+    assert result.quality_report.status == QualityStatus.INCONCLUSIVE
+    assert result.quality_report.persistence_verified is True
+    manifest = repository.get_sync_manifest(result.run_id)
+    assert manifest is not None
+    assert manifest.quality_status == QualityStatus.INCONCLUSIVE.value
     repository.close()
 
 
-def test_range_sync_fails_when_persisted_values_do_not_match_source(tmp_path):
+def test_range_sync_passes_only_when_calendar_grid_and_storage_match(tmp_path):
+    start = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=3)
+    candles = [_candle(start + timedelta(minutes=minute)) for minute in range(3)]
+    calendar = TradingCalendarConfig(
+        timezone="UTC",
+        weekly_sessions=(
+            WeeklySession(
+                weekday=0,
+                open_time=time(9),
+                close_time=time(17),
+            ),
+        ),
+    )
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    service = HistoricalMarketDataService(
+        _FakeMarketDataProvider(candles),
+        repository,
+        calendar=calendar,
+        source_id="Broker-Demo",
+    )
+
+    result = service.sync_range(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start,
+        end,
+        chunk_duration=timedelta(minutes=5),
+    )
+
+    assert result.quality_report.status == QualityStatus.PASS
+    assert result.quality_report.persistence_verified is True
+    assert result.quality_report.expected_candle_count == 3
+    assert service.load_stored("XAUUSD.f", Timeframe.M1, start, end) == candles
+    manifest = repository.get_sync_manifest(result.run_id)
+    assert manifest is not None
+    assert manifest.source_id == "Broker-Demo"
+    assert manifest.quality_status == QualityStatus.PASS.value
+    assert manifest.calendar_timezone == "UTC"
+    assert manifest.calendar_fingerprint is not None
+    assert manifest.missing_candle_samples == ()
+    repository.close()
+
+
+def test_range_sync_fails_when_broker_calendar_expects_missing_bar(tmp_path):
+    start = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=3)
+    calendar = TradingCalendarConfig(
+        timezone="UTC",
+        weekly_sessions=(
+            WeeklySession(
+                weekday=0,
+                open_time=time(9),
+                close_time=time(17),
+            ),
+        ),
+    )
+    provider = _FakeMarketDataProvider(
+        [_candle(start), _candle(start + timedelta(minutes=2))]
+    )
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    service = HistoricalMarketDataService(
+        provider,
+        repository,
+        calendar=calendar,
+    )
+
+    result = service.sync_range(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start,
+        end,
+        chunk_duration=timedelta(minutes=5),
+    )
+
+    assert result.quality_report.status == QualityStatus.FAIL
+    assert result.quality_report.missing_candle_count == 1
+    assert result.quality_report.persistence_verified is True
+    with pytest.raises(ValueError, match="No passing market-data validation"):
+        service.load_stored("XAUUSD.f", Timeframe.M1, start, end)
+    manifest = repository.get_sync_manifest(result.run_id)
+    assert manifest is not None
+    assert manifest.missing_candle_samples == (start + timedelta(minutes=1),)
+    repository.close()
+
+
+def test_interrupted_sync_cannot_be_loaded_as_backtest_data(tmp_path):
+    start = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=2)
+    provider = _FakeMarketDataProvider(
+        [_candle(start), _candle(start + timedelta(days=1))]
+    )
+    provider.fail_on_request = 2
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    service = HistoricalMarketDataService(provider, repository)
+
+    with pytest.raises(RuntimeError, match="temporary MT5 history failure"):
+        service.sync_range(
+            "XAUUSD.f",
+            Timeframe.M1,
+            start,
+            end,
+            chunk_duration=timedelta(days=1),
+        )
+
+    assert repository.count_candles("XAUUSD.f", Timeframe.M1, start, end) == 1
+    with pytest.raises(ValueError, match="No passing market-data validation"):
+        service.load_stored("XAUUSD.f", Timeframe.M1, start, end)
+    repository.close()
+
+
+def test_new_overlapping_sync_invalidates_previous_pass_until_reverified(tmp_path):
+    start = datetime(2026, 12, 21, 10, 0, tzinfo=timezone.utc)
+    end = start + timedelta(minutes=3)
+    candles = [_candle(start + timedelta(minutes=minute)) for minute in range(3)]
+    calendar = TradingCalendarConfig(
+        timezone="UTC",
+        weekly_sessions=(
+            WeeklySession(
+                weekday=0,
+                open_time=time(9),
+                close_time=time(17),
+            ),
+        ),
+    )
+    repository = SQLiteCandleRepository(tmp_path / "market.sqlite3")
+    first_service = HistoricalMarketDataService(
+        _FakeMarketDataProvider(candles),
+        repository,
+        calendar=calendar,
+    )
+    first_result = first_service.sync_range(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start,
+        end,
+        chunk_duration=timedelta(minutes=5),
+    )
+    assert first_result.quality_report.status == QualityStatus.PASS
+
+    failed_provider = _FakeMarketDataProvider(candles)
+    failed_provider.fail_on_request = 1
+    retry_service = HistoricalMarketDataService(
+        failed_provider,
+        repository,
+        calendar=calendar,
+    )
+    with pytest.raises(RuntimeError, match="temporary MT5 history failure"):
+        retry_service.sync_range(
+            "XAUUSD.f",
+            Timeframe.M1,
+            start,
+            end,
+            chunk_duration=timedelta(minutes=5),
+        )
+
+    previous_manifest = repository.get_sync_manifest(first_result.run_id)
+    assert previous_manifest is not None
+    assert previous_manifest.quality_status == "STALE"
+    with pytest.raises(ValueError, match="No passing market-data validation"):
+        first_service.load_stored("XAUUSD.f", Timeframe.M1, start, end)
+    repository.close()
+
+
+def test_range_sync_marks_persistence_mismatch_as_failed(tmp_path):
     class CorruptingRepository(SQLiteCandleRepository):
         def get_candles(self, symbol, timeframe, from_utc, to_utc):
             candles = super().get_candles(symbol, timeframe, from_utc, to_utc)
@@ -312,13 +488,19 @@ def test_range_sync_fails_when_persisted_values_do_not_match_source(tmp_path):
         repository,
     )
 
-    with pytest.raises(RuntimeError, match="persistence verification failed"):
-        service.sync_range(
-            "XAUUSD.f",
-            Timeframe.M1,
-            start,
-            start + timedelta(minutes=1),
-        )
+    result = service.sync_range(
+        "XAUUSD.f",
+        Timeframe.M1,
+        start,
+        start + timedelta(minutes=1),
+        chunk_duration=timedelta(minutes=5),
+    )
+
+    assert result.quality_report.status == QualityStatus.FAIL
+    assert result.quality_report.persistence_verified is False
+    manifest = repository.get_sync_manifest(result.run_id)
+    assert manifest is not None
+    assert manifest.quality_status == QualityStatus.FAIL.value
     repository.close()
 
 
@@ -352,5 +534,6 @@ def test_range_sync_rejects_unordered_provider_candles(tmp_path):
             Timeframe.M1,
             start,
             start + timedelta(minutes=3),
+            chunk_duration=timedelta(minutes=5),
         )
     repository.close()
