@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -6,14 +6,14 @@ import pytest
 from src.application import market_data_sync
 from src.application.market_data import MarketDataSyncResult
 from src.application.market_data_sync import build_parser
-from src.market_data import Timeframe
+from src.market_data import Timeframe, analyze_market_data_quality
 
 
 def test_sync_cli_parses_date_only_as_utc():
     args = build_parser().parse_args(["--from-utc", "2024-01-01"])
 
     assert args.from_utc == datetime(2024, 1, 1, tzinfo=timezone.utc)
-    assert args.mode == "range"
+    assert args.to_utc is None
 
 
 def test_sync_cli_normalizes_offset_datetime_to_utc():
@@ -46,8 +46,8 @@ def test_sync_cli_parses_range_end_as_utc():
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["--mode", "incremental", "--from-utc", "2024-01-01"],
-        ["--mode", "incremental", "--to-utc", "2025-01-01"],
+        ["--mode", "incremental"],
+        ["--lookback-days", "1"],
         [
             "--from-utc",
             "2025-01-01",
@@ -75,33 +75,6 @@ def _install_sync_cli_fakes(
     last_candle_open_utc=None,
 ):
     calls = {}
-    result = MarketDataSyncResult(
-        symbol="XAUUSD.f",
-        timeframe=Timeframe.M1,
-        from_utc=datetime(2024, 1, 1, tzinfo=timezone.utc),
-        to_utc=datetime(2025, 1, 1, tzinfo=timezone.utc),
-        chunks_completed=1,
-        bars_received=bars_received,
-        bars_in_store=bars_in_store,
-        first_candle_open_utc=(
-            first_candle_open_utc
-            if first_candle_open_utc is not None
-            else (
-                datetime(2024, 1, 1, tzinfo=timezone.utc)
-                if bars_in_store
-                else None
-            )
-        ),
-        last_candle_open_utc=(
-            last_candle_open_utc
-            if last_candle_open_utc is not None
-            else (
-                datetime(2025, 1, 1, tzinfo=timezone.utc)
-                if bars_in_store
-                else None
-            )
-        ),
-    )
 
     class FakeConnector:
         def __init__(self, **_: object):
@@ -125,7 +98,7 @@ def _install_sync_cli_fakes(
         def __init__(self, **_: object):
             pass
 
-        def backfill(self, **kwargs):
+        def sync_range(self, **kwargs):
             calls["range"] = kwargs
             return MarketDataSyncResult(
                 symbol=kwargs["symbol"],
@@ -135,6 +108,7 @@ def _install_sync_cli_fakes(
                 chunks_completed=1,
                 bars_received=bars_received,
                 bars_in_store=bars_in_store,
+                quality_report=analyze_market_data_quality([]),
                 first_candle_open_utc=(
                     first_candle_open_utc
                     if first_candle_open_utc is not None
@@ -146,10 +120,6 @@ def _install_sync_cli_fakes(
                     else (kwargs["to_utc"] if bars_in_store else None)
                 ),
             )
-
-        def sync_incremental(self, **kwargs):
-            calls["incremental"] = kwargs
-            return result
 
     class FakeConfigManager:
         def __init__(self):
@@ -163,7 +133,10 @@ def _install_sync_cli_fakes(
                     mt5_server=None,
                     mt5_path=None,
                 ),
-                market_data_config=SimpleNamespace(symbol="XAUUSD.f"),
+                market_data_config=SimpleNamespace(
+                    symbol="XAUUSD.f",
+                    calendar=None,
+                ),
             )
 
     monkeypatch.setattr(market_data_sync, "load_dotenv", lambda: None)
@@ -254,24 +227,7 @@ def test_sync_cli_reports_when_stored_coverage_starts_after_requested_range(
         "requested range starts at 2021-01-01T00:00:00+00:00, but the "
         "earliest stored candle is 2026-09-08T08:37:00+00:00"
     ) in output
-    assert "no candles were stored earlier within this range" in output
-    assert "Configure a market-session calendar" in output
-
-
-def test_sync_cli_incremental_uses_latest_stored_data(monkeypatch, capsys):
-    calls = _install_sync_cli_fakes(
-        monkeypatch,
-        datetime(2023, 5, 1, tzinfo=timezone.utc),
-    )
-
-    assert market_data_sync.main(["--mode", "incremental"]) == 0
-
-    assert "incremental" in calls
-    assert calls["incremental"]["symbol"] == "XAUUSD.f"
-    assert calls["incremental"]["timeframe"] == Timeframe.M1
-    assert calls["incremental"]["lookback"] == timedelta(days=1)
-    assert "oldest_requested" not in calls
-    assert "Incremental sync XAUUSD.f M1" in capsys.readouterr().out
+    assert "actual broker history boundary is not confirmed" in output
 
 
 def test_sync_cli_fails_when_no_candles_are_returned_or_stored(
@@ -291,3 +247,14 @@ def test_sync_cli_fails_when_no_candles_are_returned_or_stored(
     captured = capsys.readouterr()
     assert "MT5 returned no candles" in captured.err
     assert captured.out == ""
+
+
+def test_sync_cli_reports_verified_storage(monkeypatch, capsys):
+    _install_sync_cli_fakes(
+        monkeypatch,
+        datetime(2023, 5, 1, tzinfo=timezone.utc),
+    )
+
+    assert market_data_sync.main(["--timeframe", "M1"]) == 0
+
+    assert "Storage verification passed" in capsys.readouterr().out

@@ -203,37 +203,34 @@ and UTC open time. `HistoricalMarketDataService.fetch_and_store` performs an
 explicit fetch-and-save; `load_stored` returns the same native timeframe for
 offline backtests. Re-imports update matching source bars, while missing bars
 remain missing. The MVP does not resample M1 into higher timeframes.
-`HistoricalMarketDataService` supports range and incremental synchronization.
-Range sync fetches an explicit UTC interval; if the start is omitted, it
-discovers the oldest candle currently available from the MT5 terminal, and if
-the end is omitted, it captures the current UTC time once. Completed chunks are
-saved with a persistent cursor so a later run resumes an interrupted range
-sync with the same bounds. Incremental sync starts from the latest stored bar
-with a one-day overlap to capture newly closed or corrected bars; it requires
-an existing stored series. The default chunk is sized to about 3,000 bars for
-the selected timeframe, and empty chunks do not terminate a range sync.
-Each adjacent request overlaps by one timeframe because provider query bounds
-also require bars to have closed by the range end. UTC bounds are normalized;
-the active, unfinished bar is excluded. The CLI defaults to range mode:
+`HistoricalMarketDataService.sync_range` fetches one explicit UTC interval; if
+the CLI start is omitted, it discovers the oldest candle currently available
+from the MT5 terminal, and if the end is omitted, it captures the current UTC
+time once. Requests are chunked to about 3,000 bars for the selected timeframe
+and overlap by one timeframe so complete bars at chunk boundaries are retained.
+After saving, the service reloads the requested interval and compares every
+stored candle with the fetched source values; a mismatch fails the sync.
+`MarketDataQualityReport` then classifies gaps between adjacent candles using
+the configured market calendar, or reports them as unclassified if no calendar
+is configured. This confirms persisted values and reports observed gaps, but
+cannot prove MT5 contains all broker history. UTC bounds are normalized and
+the active, unfinished bar is excluded. There is no incremental sync or
+automatic resume; rerunning a range fetches it again and upserts corrected
+source candles.
 
 ```powershell
 python -m src.application.market_data_sync --timeframe M1
 python -m src.application.market_data_sync --symbol XAUUSD.f --timeframe M1 `
   --from-utc 2024-01-01 --to-utc 2025-01-01
-python -m src.application.market_data_sync --timeframe M1 --mode incremental
 ```
 
 The first command syncs all history available from MT5; the second syncs the
-specified UTC interval; the third updates new data and overlaps the latest
-stored data. Range sync returns a non-zero exit code if MT5 returns no candles
-and no candles are stored in that interval. The oldest candle found is not a
-guarantee of all broker history:
-MT5 only returns bars currently available to the terminal, subject to its
-The CLI also reports the first and last stored candle opens. If the first
-stored candle is later than the requested start, it prints both timestamps and
-warns that the earlier interval may be a scheduled closure or history
-unavailable from MT5. A configured market calendar is required to classify
-that gap.
+specified UTC interval. The CLI returns a non-zero exit code if MT5 returns no
+candles and none are stored in that interval. It reports exact storage
+verification, observed inter-candle gaps, and the first and last stored candle
+opens. If the first stored candle is later than the requested start, it warns
+that the broker history boundary is not confirmed. MT5 only returns bars
+currently available to the terminal, subject to its history limits.
 
 `src/strategy` defines the strategy input/output contract. `StrategyContext`
 contains one symbol/timeframe's strictly ordered, completed candles and an

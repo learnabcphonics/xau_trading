@@ -41,6 +41,7 @@ class SQLiteCandleRepository(CandleRepository):
             migrations={
                 1: self._create_initial_schema,
                 2: self._create_backfill_state,
+                3: self._drop_backfill_state,
             },
             legacy_version=self.database.schema_version,
         )
@@ -79,6 +80,10 @@ class SQLiteCandleRepository(CandleRepository):
             )
             """
         )
+
+    @staticmethod
+    def _drop_backfill_state(connection: sqlite3.Connection) -> None:
+        connection.execute("DROP TABLE IF EXISTS market_data_backfills")
 
     def upsert_candles(self, candles: Sequence[Candle]) -> int:
         bars = tuple(candles)
@@ -273,114 +278,6 @@ class SQLiteCandleRepository(CandleRepository):
         except (TypeError, ValueError, OverflowError) as error:
             raise PersistenceError("Stored market-data timestamp is invalid.") from error
         return first, last
-
-    def get_backfill_progress(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-    ) -> tuple[datetime, datetime, datetime] | None:
-        self._validate_series(symbol, timeframe)
-        with self.database.session() as connection:
-            row = connection.execute(
-                """
-                SELECT from_utc, to_utc, next_from_utc
-                FROM market_data_backfills
-                WHERE symbol=? AND timeframe=?
-                """,
-                (symbol, timeframe.value),
-            ).fetchone()
-        if row is None:
-            return None
-        try:
-            values = tuple(
-                _normalize_utc(
-                    datetime.fromisoformat(str(row[column])),
-                    column,
-                )
-                for column in ("from_utc", "to_utc", "next_from_utc")
-            )
-            return values[0], values[1], values[2]
-        except (TypeError, ValueError, OverflowError) as error:
-            raise PersistenceError("Stored market-data backfill state is invalid.") from error
-
-    def begin_backfill(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        from_utc: datetime,
-        to_utc: datetime,
-    ) -> tuple[datetime, datetime, datetime]:
-        self._validate_series(symbol, timeframe)
-        start = _normalize_utc(from_utc, "from_utc")
-        end = _normalize_utc(to_utc, "to_utc")
-        if start > end:
-            raise ValueError("from_utc must be earlier than or equal to to_utc.")
-        with self.database.transaction() as connection:
-            connection.execute(
-                """
-                INSERT INTO market_data_backfills (
-                    symbol, timeframe, from_utc, to_utc, next_from_utc
-                ) VALUES (?, ?, ?, ?, ?)
-                ON CONFLICT(symbol, timeframe) DO NOTHING
-                """,
-                (
-                    symbol,
-                    timeframe.value,
-                    start.isoformat(),
-                    end.isoformat(),
-                    start.isoformat(),
-                ),
-            )
-        progress = self.get_backfill_progress(symbol, timeframe)
-        if progress is None:
-            raise PersistenceError("Could not initialize market-data backfill state.")
-        return progress
-
-    def advance_backfill(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        expected_from_utc: datetime,
-        next_from_utc: datetime,
-    ) -> None:
-        self._validate_series(symbol, timeframe)
-        expected_start = _normalize_utc(expected_from_utc, "expected_from_utc")
-        next_start = _normalize_utc(next_from_utc, "next_from_utc")
-        if next_start <= expected_start:
-            raise ValueError("next_from_utc must be later than expected_from_utc.")
-        with self.database.transaction() as connection:
-            cursor = connection.execute(
-                """
-                UPDATE market_data_backfills
-                SET next_from_utc=?
-                WHERE symbol=? AND timeframe=? AND next_from_utc=?
-                """,
-                (
-                    next_start.isoformat(),
-                    symbol,
-                    timeframe.value,
-                    expected_start.isoformat(),
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise PersistenceError(
-                    "Market-data backfill cursor changed or state does not exist."
-                )
-
-    def finish_backfill(self, symbol: str, timeframe: Timeframe) -> None:
-        self._validate_series(symbol, timeframe)
-        with self.database.transaction() as connection:
-            connection.execute(
-                "DELETE FROM market_data_backfills WHERE symbol=? AND timeframe=?",
-                (symbol, timeframe.value),
-            )
-
-    @staticmethod
-    def _validate_series(symbol: str, timeframe: Timeframe) -> None:
-        if not symbol.strip():
-            raise ValueError("Symbol must not be empty.")
-        if not isinstance(timeframe, Timeframe):
-            raise ValueError("Timeframe must be a Timeframe.")
 
     def close(self) -> None:
         if self._owns_database:

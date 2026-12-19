@@ -73,35 +73,3 @@ class CandleRepository(ABC):
         to_utc: datetime,
     ) -> tuple[datetime | None, datetime | None]:
         """Return first and last stored candle open times in the UTC interval."""
-
-    @abstractmethod
-    def get_backfill_progress(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-    ) -> tuple[datetime, datetime, datetime] | None:
-        """Return persisted (start, end, next-start) state for an interrupted backfill."""
-
-    @abstractmethod
-    def begin_backfill(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        from_utc: datetime,
-        to_utc: datetime,
-    ) -> tuple[datetime, datetime, datetime]:
-        """Create a backfill cursor unless one already exists."""
-
-    @abstractmethod
-    def advance_backfill(
-        self,
-        symbol: str,
-        timeframe: Timeframe,
-        expected_from_utc: datetime,
-        next_from_utc: datetime,
-    ) -> None:
-        """Advance a backfill cursor only if no other worker moved it."""
-
-    @abstractmethod
-    def finish_backfill(self, symbol: str, timeframe: Timeframe) -> None:
-        """Remove completed backfill state."""

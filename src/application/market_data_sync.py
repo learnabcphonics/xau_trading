@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Sequence
 
 from dotenv import load_dotenv
@@ -17,9 +17,7 @@ from src.market_data.repositories import SQLiteCandleRepository
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description=(
-            "Range-sync MT5 candle history or incrementally update stored data."
-        )
+        description="Fetch, store, and verify MT5 candle history for a UTC range."
     )
     parser.add_argument(
         "--symbol",
@@ -32,35 +30,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Native MT5 timeframe to sync (default: M1).",
     )
     parser.add_argument(
-        "--mode",
-        choices=("range", "incremental"),
-        default="range",
-        help=(
-            "Sync mode: range (default; full available history unless bounded) "
-            "or incremental (update from the latest stored candle)."
-        ),
-    )
-    parser.add_argument(
         "--from-utc",
         type=_parse_utc_datetime,
         help=(
-            "Inclusive range start. Date-only values are UTC; if omitted in "
-            "range mode, use the oldest candle available in MT5."
+            "Inclusive range start. Date-only values are UTC; if omitted, "
+            "use the oldest candle available in MT5."
         ),
     )
     parser.add_argument(
         "--to-utc",
         type=_parse_utc_datetime,
-        help=(
-            "Range end (defaults to current UTC time). Date-only values are UTC. "
-            "Only valid in range mode."
-        ),
-    )
-    parser.add_argument(
-        "--lookback-days",
-        type=float,
-        default=1.0,
-        help="Overlap on incremental runs for revised or late bars (default: 1).",
+        help="Range end (defaults to current UTC time). Date-only values are UTC.",
     )
     parser.add_argument(
         "--chunk-bars",
@@ -74,22 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.mode == "incremental" and (
-        args.from_utc is not None
-        or args.to_utc is not None
-    ):
-        parser.error(
-            "--from-utc and --to-utc can only be used with --mode range."
-        )
-    if (
-        args.mode == "range"
-        and args.from_utc is not None
-        and args.to_utc is not None
-        and args.from_utc > args.to_utc
-    ):
+    if args.from_utc is not None and args.to_utc is not None and args.from_utc > args.to_utc:
         parser.error("--from-utc must be earlier than or equal to --to-utc.")
-    if args.lookback_days <= 0:
-        parser.error("--lookback-days must be greater than zero.")
     if args.chunk_bars < 2:
         parser.error("--chunk-bars must be at least 2.")
 
@@ -118,50 +84,52 @@ def main(argv: Sequence[str] | None = None) -> int:
             provider=connector,
             repository=repository,
             clock=clock,
+            calendar=config.market_data_config.calendar,
         )
-        if args.mode == "range":
-            range_start = args.from_utc
+        range_start = args.from_utc
+        if range_start is None:
+            range_start = connector.get_oldest_candle_time(symbol, timeframe)
             if range_start is None:
-                range_start = connector.get_oldest_candle_time(symbol, timeframe)
-                if range_start is None:
-                    raise ValueError(
-                        f"MT5 has no available {timeframe.value} candles "
-                        f"for '{symbol}'."
-                    )
-            range_end = args.to_utc or clock.now_utc()
-            if range_start > range_end:
                 raise ValueError(
-                    "from_utc must be earlier than or equal to to_utc."
+                    f"MT5 has no available {timeframe.value} candles "
+                    f"for '{symbol}'."
                 )
-            result = service.backfill(
-                symbol=symbol,
-                timeframe=timeframe,
-                from_utc=range_start,
-                to_utc=range_end,
-                chunk_duration=chunk_duration,
-            )
-        else:
-            result = service.sync_incremental(
-                symbol=symbol,
-                timeframe=timeframe,
-                lookback=timedelta(days=args.lookback_days),
-                chunk_duration=chunk_duration,
-            )
+        range_end = args.to_utc or clock.now_utc()
+        if range_start > range_end:
+            raise ValueError("from_utc must be earlier than or equal to to_utc.")
+
+        result = service.sync_range(
+            symbol=symbol,
+            timeframe=timeframe,
+            from_utc=range_start,
+            to_utc=range_end,
+            chunk_duration=chunk_duration,
+        )
         if result.bars_received == 0 and result.bars_in_store == 0:
             print(
-                "Error: MT5 returned no candles for the requested range and "
-                "no candles are stored. Check terminal history availability, "
-                "chart history limits, symbol, and requested dates.",
+                "Error: MT5 returned no candles for the requested range. "
+                "Check terminal history availability, chart history limits, "
+                "symbol, and requested dates.",
                 file=sys.stderr,
             )
             return 1
         print(
-            f"{args.mode.capitalize()} sync {result.symbol} "
-            f"{result.timeframe.value}: "
+            f"Range sync {result.symbol} {result.timeframe.value}: "
             f"{result.bars_received} bars fetched across "
             f"{result.chunks_completed} chunks; "
             f"{result.bars_in_store} bars stored in range "
             f"[{result.from_utc.isoformat()}, {result.to_utc.isoformat()}]."
+        )
+        print(
+            "Storage verification passed: fetched candle values match all "
+            f"{result.bars_in_store} candles stored in the requested range."
+        )
+        report = result.quality_report
+        print(
+            f"Observed inter-candle gaps: {len(report.gaps)} "
+            f"({report.missing_during_session_count} missing during "
+            f"session, {report.scheduled_closure_count} scheduled closed, "
+            f"{report.unclassified_gap_count} unclassified)."
         )
         if result.first_candle_open_utc is None:
             if result.last_candle_open_utc is not None or result.bars_in_store:
@@ -181,10 +149,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "Warning: requested range starts at "
                     f"{result.from_utc.isoformat()}, but the earliest stored "
                     f"candle is {result.first_candle_open_utc.isoformat()}; "
-                    "no candles were stored earlier within this range. This "
-                    "may reflect a scheduled market closure or history "
-                    "unavailable from MT5. Configure a market-session calendar "
-                    "to classify this gap."
+                    "the actual broker history boundary is not confirmed "
+                    "by this range sync."
                 )
     finally:
         try:
